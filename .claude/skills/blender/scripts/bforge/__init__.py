@@ -13,11 +13,18 @@
   light  라이트·월드·무드                  fx    불/연기·파티클·폭발·바다·번개·디졸브·블룸
   phys   천·탄성체·강체·의상 피팅·베이크   rig   아마추어·스키닝·IK·포즈·걷기
   render 카메라·렌더 설정·출력·익스포트    report 검증용 씬 리포트
+  ── 현실 물리 디테일 ──
+  nodes   파이썬 연산자 → 노드 수식 빌더      garment 원단 늘어남·찢어짐·올 나감
+  motion  생체역학 보행/달리기/점프/호흡      fire    연소 화학·화염 높이·맥동·확산(산불)
+  wind    전역 풍속·풍향·돌풍 → 모든 시스템    water   파동방정식 시뮬·흐름·흡수·액체
+  unity   Unity 익스포트 (LOD·콜라이더·휴머노이드)
 """
 from . import anim, compat, core, fx, geo, light, mat, phys, report, render, rig
+from . import fire, garment, motion, nodes, unity, water, wind
 from .core import get, hex_color, link, collection, look_at, parent, reset, scene, set_frames, transform
 
 __all__ = ["anim", "compat", "core", "fx", "geo", "light", "mat", "phys", "report", "render", "rig",
+           "fire", "garment", "motion", "nodes", "unity", "water", "wind",
            "get", "hex_color", "link", "collection", "look_at", "parent", "reset", "scene", "set_frames",
            "transform"]
-__version__ = "1.0.0"
+__version__ = "2.0.0"

@@ -5,7 +5,9 @@ description: >-
   모델링·캐릭터·맵뿐 아니라 애니메이션, 리깅/걷기, 이펙트(불·연기·불티·비·눈·번개·폭발·바다·디졸브·홀로그램·블룸),
   조명/월드, 카메라, 재질(피부·스타킹/나일론·망사·라텍스·새틴·벨벳·금속·유리·프로시저럴),
   물리(천·탄성체·강체·밀착 의상), Geometry Nodes 산포, 렌더/익스포트까지 bpy 코드로 구현하고
-  프리뷰 렌더 + 씬 리포트로 요구사항 일치를 검증한다.
+  프리뷰 렌더 + 씬 리포트로 요구사항 일치를 검증한다. 현실 물리 디테일: 생체역학 보행/달리기/점프,
+  스타킹 연신·찢어짐·올 나감, 파동방정식 수면·흐름, 풍속/풍향/돌풍, 연소 화학·불꽃 반응·화재 확산,
+  Unity 익스포트(LOD·콜라이더·Humanoid).
   "블렌더", "Blender", "3D", "bpy", "모델링", "애니메이션", "이펙트", "렌더" 요청에 사용.
 ---
 
@@ -59,6 +61,18 @@ render.setup("CYCLES", 128, (1920, 1080))
 RESULT = {...}   # 선택: run.json 에 기록되는 검증용 값
 ```
 
+현실감 요구("실제처럼", "자연스럽게", "물리적으로") 시 **반드시 물리 모듈 사용** — 상세 모델/검증 지표: [references/realism.md](references/realism.md)
+
+| 요구 | 모듈 | 핵심 호출 |
+|---|---|---|
+| 걷기·달리기·점프·호흡 | `motion` | `gait(arm, speed)` · `jump(arm, h)` · `idle(arm)` · `verify_feet(arm)` |
+| 원단 늘어남·찢어짐·올 나감 | `garment` | `rest_tube` → `fit_garment` → `stretch_fx` → `tear(at, frame)` + `mat.stocking(dynamic=True)` |
+| 물결·빗방울·항적 / 흐르는 물 / 바다 | `water` | `ripple_surface(...)` / `flow_material` + `flow_obstacles` / `fx.ocean` + `wind.apply_ocean` |
+| 바람(풍속·풍향·돌풍) | `wind` | `setup(speed, from_deg)` → `sway` · `flag` · `apply_particles` · `apply_ocean` |
+| 불·연소 화학·확산 | `fire` | `flame(fuel, additive, diameter)` · `spread(surface, ignition, fuel, moisture)` |
+| 임의 노드 수식 | `nodes` | `NodeExpr(tree)` — `+ - * / **`, `.x .length() .dot()`, `smoothstep`, `noise`, `blackbody` |
+| Unity | `unity` | `prepare(obj, lods, collider)` · `humanoid_names(arm)` · `export(path)` |
+
 규칙
 - **bforge 에 없는 기능은 순수 bpy 로 직접 작성** (라이브러리는 출발점일 뿐, 제한이 아님). 셰이더는 `mat.Shader`, GN 은 `geo.GN` 빌더로 임의 노드 트리 구성.
 - 이름은 의미 있게 (`Leg`, `Stocking`, `FireLight`) — 리포트 검증과 후속 수정의 키.
@@ -66,6 +80,8 @@ RESULT = {...}   # 선택: run.json 에 기록되는 검증용 값
 - 랜덤은 `seed` 고정. 결과 재현성 보장.
 - 데이터 API 우선, `bpy.ops` 는 `compat.override()` 와 함께만.
 - 서브디비전은 `fit_garment` **전에** 추가 (후에 추가하면 곡면 수축 → 피부 관통).
+- 시뮬레이션(수면·천·강체·탄성체)이 있으면 실행 시 `--bake` (프레임 순차 진행).
+- 현실 모델의 검증 지표(foot_slide, stretch_stats, ripple h±, spread head_rate 등)를 `RESULT` 에 넣고 보고.
 
 ## 3. 실행 & 검증 루프
 
@@ -112,7 +128,10 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 | [references/effects.md](references/effects.md) | 불/연기·파티클·번개·바다·디졸브·컴포지터 |
 | [references/physics.md](references/physics.md) | 천/탄성체/강체 프리셋, 베이크, 의상 피팅 |
 | [references/lighting-camera.md](references/lighting-camera.md) | 조명비·색온도·렌즈·구도 |
+| [references/realism.md](references/realism.md) | 현실 물리 모델(보행·원단·물·바람·연소) 수식·보정·검증 지표 |
 | [references/troubleshooting.md](references/troubleshooting.md) | 버전 차이·헤드리스 크래시·알려진 문제 |
 
-예제: `examples/stocking_leg.py`, `fx_campfire.py`, `fx_showcase.py`, `physics_playground.py`, `character_walk.py`.
-전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (83 checks).
+예제: `stocking_leg`, `stocking_tear`(연신·찢어짐), `gait_walk_run`(생체역학 보행), `water_ripples`(파동 시뮬),
+`flame_chemistry`(불꽃 반응), `wildfire_spread`(화재 확산), `wind_storm`(바람), `fx_campfire`, `fx_showcase`,
+`physics_playground`, `character_walk` — 모두 `examples/`.
+전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (126 checks).

@@ -51,6 +51,19 @@
 | 표정·모핑 | `geo.shape_key` + `anim.shape_key_anim` |
 | 천천히 / 빠르게 | 동일 동작 2–4초 / 0.3–1초 (fps 24 기준 프레임 환산) |
 | 부드럽게 / 탄성 있게 / 기계적으로 | SINE·EASE_IN_OUT / BACK·ELASTIC·EASE_OUT / LINEAR |
+| 실제처럼 걷기/달리기, 발 미끄러짐 없이 | `motion.gait(arm, speed)` (속도로 보폭·케이던스 자동) + `verify_feet` |
+| 점프·착지 | `motion.jump(arm, height)` (실제 탄도·체공시간) |
+| 숨쉬기·대기 동작 | `motion.idle` |
+| 무릎 굽히면 늘어나 비침 / 스타킹 찢어짐·올 나감 | `garment.stretch_fx` / `garment.tear(at, frame, run_length)` + `stocking(dynamic=True)` |
+| 물결·파문·빗방울·지나간 자국(항적) | `water.ripple_surface(objects=, rain_mm_h=, events=)` |
+| 흐르는 강·개울·바위 거품 | `water.flow_material` + `water.flow_obstacles` |
+| 깊은 물 색·물속 빛무늬 | `water.deep_material` + `water.enable_caustics` |
+| 바람 N m/s, ○풍, 돌풍, 강풍/태풍 | `wind.setup(speed or beaufort(n), from_deg, gust)` → 천/파티클/연기 자동 반응 |
+| 나무·풀 흔들림 / 깃발 | `wind.sway(obj, stiffness)` / `wind.flag()` |
+| 비스듬한 비 | `fx.rain` + `wind.apply_particles` |
+| 실제 불 / 연료별 불 / 불꽃색 반응 | `fire.flame(fuel=, additive=, diameter=)` |
+| 불이 번짐·산불·바람 타고 확산 | `fire.spread(surface, ignition, fuel, moisture)` |
+| Unity 로 내보내기 | `unity.prepare` → `unity.humanoid_names` → `unity.export("Assets/Bforge/x.fbx")` |
 | 시네마틱 | 2.39:1 또는 16:9, 35–85mm, DOF f/1.8–2.8, AgX, 비네트 |
 | 공포 / 따뜻한 / 밤 / 네온 | `light.mood("horror"|"golden_hour"|"night"|"neon")` |
 

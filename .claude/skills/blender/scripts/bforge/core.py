@@ -92,6 +92,7 @@ def get(name: str) -> bpy.types.Object:
 
 
 def parent(child, parent_obj, keep_transform: bool = True) -> None:
+    bpy.context.view_layer.update()  # 직전 회전/위치 변경을 matrix_world 에 반영
     mw = child.matrix_world.copy()
     child.parent = parent_obj
     if keep_transform:

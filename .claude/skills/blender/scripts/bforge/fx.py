@@ -287,7 +287,8 @@ def ocean(size=50.0, resolution=12, wave_scale=1.5, choppiness=1.0, wind=10.0, f
     m.keyframe_insert("time", frame=f1)
     from .anim import set_interp
     set_interp(obj, "LINEAR", path_filter=m.path_from_id("time"))
-    obj.data.materials.append(water("OceanWater", "#2a6f8f", ripple=0.05))
+    from .water import ocean_material
+    obj.data.materials.append(ocean_material("OceanWater") if foam else water("OceanWater", "#2a6f8f", ripple=0.05))
     return obj
 
 

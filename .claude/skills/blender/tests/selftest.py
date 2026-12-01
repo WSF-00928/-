@@ -1,4 +1,5 @@
 """전 API 스모크 테스트 (렌더 없음). forge.py run tests/selftest.py --no-preview"""
+import os
 set_frames(1, 30)
 ok = []
 
@@ -87,6 +88,53 @@ t("frame_objects", lambda: render.frame_objects(scene().camera, [get("c"), get("
 t("setup_cycles", lambda: render.setup("CYCLES", 8, (320, 180)))
 t("setup_eevee", lambda: render.setup("EEVEE", 8, (320, 180)))
 t("report", lambda: report.collect())
+
+# ---- 현실 물리 모듈
+from bforge import fire, garment, motion, nodes, unity, water, wind as wnd
+t("wind.setup", lambda: wnd.setup(8, 270))
+t("wind.beaufort", lambda: wnd.beaufort(6))
+t("wind.sway", lambda: wnd.sway(geo.cone("tree", 0.3, 0.0, 3.0, 8, loc=(20, 0, 1.5)), stiffness=3))
+t("wind.flag", lambda: wnd.flag("flagT", pole_loc=(22, 0, 0)))
+t("wind.ocean", lambda: wnd.apply_ocean(get("Ocean")))
+t("wind.particles", lambda: wnd.apply_particles(get("e3").particle_systems[0], 9.0))
+t("water.phase_speed", lambda: water.phase_speed(0.05))
+t("water.ripple", lambda: water.ripple_surface("Pond", (1, 1), 0.05, loc=(30, 0, 0), rain_mm_h=5,
+                                               events=[(3, (30, 0), 1.0)]))
+t("water.flow", lambda: water.flow_material())
+t("water.obstacles", lambda: water.flow_obstacles(geo.plane("river", 4, subdiv=10, loc=(34, 0, 0)), collection("Rocks")))
+t("water.deep", lambda: water.deep_material())
+t("water.ocean_mat", lambda: water.ocean_material())
+def _liquid():  # 구성만 검증 (pip bpy 의 Mantaflow 는 실행 시 크래시 → 베이크 전 제거)
+    d = water.liquid(domain_loc=(40, 0, 1), inflow=geo.sphere("inflow", 0.2, loc=(39, 0, 1.5)))
+    assert d.modifiers["Fluid"].domain_settings.domain_type == "LIQUID"
+    for o in (d, get("inflow")):
+        bpy.data.objects.remove(o)
+t("water.liquid", _liquid)
+t("fire.flame", lambda: fire.flame("FlameT", loc=(44, 0, 0), diameter=0.4, fuel="wood", additive="copper"))
+for fu in fire.FUELS:
+    t(f"fire.fuel.{fu}", lambda fu=fu: fire._flame_material(f"FM_{fu}", fu))
+t("fire.spread", lambda: fire.spread(geo.plane("field", 4, subdiv=12, loc=(48, 0, 0)), [(47, 0, 0)], "grass",
+                                      time_scale=20))
+leg = geo.tube_along("gleg", [(52, 0, 0), (52, 0, 1)], [0.08, 0.1], 24)
+stk = geo.tube_along("gstk", [(52, 0, 0), (52, 0, 1)], [0.085, 0.105], 24, cap=False)
+t("garment.rest", lambda: garment.rest_tube(stk))
+t("garment.fit", lambda: phys.fit_garment(stk, leg))
+t("garment.stretch", lambda: garment.stretch_fx(stk))
+t("garment.tear", lambda: garment.tear(stk, (52.1, 0, 0.5), frame=5))
+t("garment.stats", lambda: garment.stretch_stats(stk, 10))
+t("stocking.dynamic", lambda: [mat.stocking(f"SD_{p}", pattern=p, dynamic=True) for p in ("plain", "fishnet", "rib")])
+ga = rig.biped("GaitRig", loc=(60, 0, 0))
+t("motion.gait", lambda: motion.gait(ga, 1.4, start=1, end=30))
+t("motion.verify", lambda: motion.verify_feet(ga, 1, 30))
+t("motion.idle", lambda: motion.idle(rig.biped("IdleRig", loc=(62, 0, 0)), 1, 30))
+t("motion.jump", lambda: motion.jump(rig.biped("JumpRig", loc=(64, 0, 0)), 0.4))
+t("motion.inplace", lambda: motion.gait(rig.biped("LoopRig", loc=(66, 0, 0)), 3.0, in_place=True))
+t("unity.prepare", lambda: unity.prepare(geo.sphere("uni", loc=(70, 0, 0)), collider="convex"))
+t("unity.humanoid", lambda: unity.humanoid_names(rig.biped("UniRig", loc=(72, 0, 0))))
+t("unity.export", lambda: unity.export(os.path.join(bpy.app.tempdir or "/tmp", "bforge_selftest.fbx"),
+                                        [o for o in bpy.data.objects if o.name.startswith("uni")]))
+t("bake.all", lambda: phys.bake(1, 12))
+t("report.final", lambda: report.collect())
 
 print(f"SELFTEST PASSED {len(ok)} checks")
 RESULT = {"passed": len(ok)}

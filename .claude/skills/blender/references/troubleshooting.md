@@ -17,3 +17,11 @@
 | 스타킹이 피부 뚫음 | subsurf 를 fit 이후 추가 / offset 너무 작음 | subsurf 먼저, offset .0012–.003 |
 | 물리가 프리뷰에 반영 안 됨 | 캐시 미계산 | `--bake` 또는 `phys.bake()` |
 | 드라이버가 동작 안 함 | 복잡한 Python 식은 자동실행 꺼짐 | 단순 산술식만 사용 (`frame*0.1`, `sin(frame/10)`) |
+| GN 속성이 이중 갱신/이전 값 대신 새 값을 읽음 | Store Named Attribute 는 **직전 출력 기하**에서 필드를 재평가 | 이전 값을 읽는 항목부터 저장 (`water`: v2→h→v, `garment`: run_s→run_a) |
+| Points to Volume 결과가 빔 | 입력이 메쉬 정점 (포인트 아님) | `Mesh to Points` 후 연결 |
+| 볼륨 여러 개가 Join 후 사라짐 | Join Geometry 는 다중 볼륨 미지원 | `Geometry to Instance` 로 묶기 |
+| 수면 파문에 링(마루)이 없음 | 2D 파동방정식 + 단일 부호 충격은 단조 감쇠(비물리) | 부피 보존(적분 0) 충격 사용 — `ripple_surface` 기본 |
+| 깃발이 축 늘어짐 | Blender 천 프리셋 정점질량이 큼 | `cloth(..., mass=0.01~0.02)` (wind.flag 보정값) |
+| 부모 지정 후 카메라가 아래를 봄 | `matrix_world` 미갱신 상태로 부모 역행렬 계산 | `core.parent` 가 `view_layer.update()` 선행 (수정됨) |
+| 스타킹 올 나감 띠가 끊김 | 무부호 거리의 정점 보간 오차 | 부호 횡거리 `run_s` + 범위 `run_a` (수정됨) |
+| selftest/베이크 중 Manta 크래시 | pip bpy Mantaflow 미동작 | 액체/유체 도메인 제거 후 베이크, 실제 시뮬은 설치본 Blender |

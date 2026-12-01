@@ -114,8 +114,8 @@ mat.water(name='Water', color: Color='#cfe8ff', ripple=0.15)
 mat.emission(name='Emission', color: Color=(1, 0.5, 0.1), strength=10.0)
 mat.skin(name='Skin', tone: Color='#e0ac8f', sss=0.25, roughness=0.45, pores=0.05)
     # SSS 피부. tone 은 피부 기본색, pores 는 미세 요철 강도.
-mat.stocking(name='Stocking', color: Color='#14110f', denier: float=20, sheen=0.6, pattern='plain', pattern_scale=40.0, gloss=0.35, edge_power=2.2)
-    # 스타킹/타이츠 (반투명 나일론·망사·리브).
+mat.stocking(name='Stocking', color: Color='#14110f', denier: float=20, sheen=0.6, pattern='plain', pattern_scale=40.0, gloss=0.35, edge_power=2.2, dynamic=False, nominal_stretch=2.2, stretch_gamma=0.8, edge_width=0.003, course_density=400.0, run_width=0.0018)
+    # 스타킹/타이츠 (반투명 나일론·망사·리브) + 늘어남/찢어짐 반응.
 mat.latex(name='Latex', color: Color='#0a0a0a', gloss=0.95)
     # 라텍스/에나멜/PVC: 강한 클리어코트 + 낮은 러프니스.
 mat.satin(name='Satin', color: Color='#8a1030')
@@ -137,6 +137,45 @@ mat.ground(name='Ground', a: Color='#4f3b2a', b: Color='#5f6b3a', scale=3.0)
     # 흙/잔디 혼합 지면.
 mat.image(name: str, color_path: str, normal_path: str | None=None, roughness_path: str | None=None, roughness=0.5)
     # 이미지 텍스처 PBR (UV 필요).
+```
+
+## `nodes` — 노드 수식 빌더 — 셰이더/Geometry Nodes 공용.
+
+```python
+class E:  # 노드 출력 소켓 래퍼.
+    .is_vec(self)
+    .x(self)
+    .y(self)
+    .z(self)
+    .length(self)
+    .normalize(self)
+    .dot(self, o)
+    .cross(self, o)
+    .abs(self)
+    .sqrt(self)
+    .sin(self)
+    .cos(self)
+    .exp(self)
+    .fract(self)
+    .floor(self)
+    .clamp(self, lo=0.0, hi=1.0)
+    .min(self, o)
+    .max(self, o)
+class NodeExpr:  # 
+    .new(self, bl_idname: str, **props)
+    .out(self, node, name: str | int=0)
+    .feed(self, sock, v)
+    .link(self, v, node, name: str | int)
+    .vec_of(self, v)
+    .math(self, op: str, a, b=None, c=None, clamp=False)
+    .vmath(self, op: str, a, b=None, out: int=0)
+    .vec(self, x, y, z)
+    .value(self, v: float)
+    .map_range(self, v, a0, a1, b0=0.0, b1=1.0, mode='LINEAR', clamp=True)
+    .smoothstep(self, e0, e1, v)
+    .mix(self, a, b, t)
+    .noise(self, vector=None, scale=5.0, detail=2.0, roughness=0.5, w=None, dims='3D')
+    .blackbody(self, kelvin)
 ```
 
 ## `anim` — 애니메이션: 키프레임, 보간, F-Curve 모디파이어(루프/노이즈), 경로, 드라이버, 프리셋 모션.
@@ -168,6 +207,22 @@ anim.flicker(light_obj, base=None, amount=0.5, speed=4.0)
 anim.camera_shake(cam, strength=0.03, speed=6.0)
 anim.nla_push(obj, track_name: str | None=None)
     # 현재 액션을 NLA 스트립으로 푸시 (여러 동작 레이어링/블렌딩).
+```
+
+## `motion` — 생체역학 기반 캐릭터 모션 엔진 (rig.biped 리그 전용, IK 다리 자동 구성).
+
+```python
+motion.setup_leg_ik(arm)
+    # foot_ctrl.L/R (IK 타깃·발 회전), knee_pole.L/R 본 추가 + IK 구성 + pole 각 자동 보정.
+motion.gait_params(speed: float, leg: float, mode: str='auto')
+motion.gait(arm, speed=1.4, start=1, end: int | None=None, mode='auto', in_place=False, direction_deg=0.0, step_width=None, arm_swing=None, lean=None, clearance=None, heel_strike=None, toe_off=None)
+    # 걷기/달리기. speed m/s (걷기 1.0~1.8, 조깅 2.5~3.5, 전력질주 6~9).
+motion.verify_feet(arm, start=None, end=None)
+    # 평가된 포즈 기준 검증: IK 도달 오차(발목↔타깃)와 접지 중 발 미끄러짐.
+motion.idle(arm, start=1, end=None, breath_hz=0.25, sway_hz=0.08, seed=0)
+    # 서 있기: 호흡(흉곽 팽창·어깨 상승), 체중 이동, 머리 미세 움직임.
+motion.jump(arm, height=0.5, start=1, forward=0.0, crouch=0.18)
+    # 제자리/전방 점프. 체공은 실제 탄도 (v0=√(2gh), t_air=2v0/g).
 ```
 
 ## `light` — 조명/월드: 개별 라이트, 3점 조명, 스카이, HDRI, 볼류메트릭 포그, 무드 프리셋.
@@ -230,6 +285,64 @@ fx.bloom(threshold=0.8, size=6, strength=1.0, kind='Bloom')
 fx.vignette(strength=0.4, softness=0.3)
 ```
 
+## `fire` — 연소 과학 기반 불: 연료 화학·불꽃 반응 색·화염 높이·맥동·바람 기울기·확산(산불/번짐).
+
+```python
+fire.flame_height(Q_kw: float, D: float)
+fire.puff_hz(D: float)
+fire.wind_tilt(U: float, D: float)
+    # 화염 기울기 (rad).
+fire.scene_wind()
+    # wind.setup() 이 저장한 씬 바람 (방향 단위벡터, 속도 m/s). 없으면 무풍.
+fire.flame(name='Flame', loc: Vec3=(0, 0, 0), diameter=0.5, fuel='wood', Q_kw: float | None=None, additive: str | None=None, additive_amount=0.7, wind: Vec3 | str | None='scene', strength=1.0, light=True, smoke=1.0)
+    # 과학 기반 화염 (볼륨 + 동기화 광원).
+fire.fps_to_frames(hz: float)
+fire.compute_spread(obj, ignition: Sequence[Vec3], fuel='grass', moisture=0.06, wind: Vec3 | str | None='scene', C=0.6, B=1.4, time_scale=1.0, start_frame=1)
+    # 정점별 점화 시각(ignite_t, 초) 계산 → 메쉬 속성 저장.
+fire.spread(surface, ignition: Sequence[Vec3], fuel='grass', moisture=0.06, wind: Vec3 | str | None='scene', time_scale=20.0, start_frame=1, flame_scale=1.0, voxel=0.06, char=True, light=True, smoke=True)
+    # 표면 화재 확산: 점화 시각 계산 → 연소 상태 GN → 화염/연기 볼륨 전선 → 탄화 셰이더 → 추적 광원.
+```
+
+## `water` — 물: 파동 방정식 시뮬(GN Simulation Zone) · 흐름(flow map) · 깊이 흡수 · Mantaflow 액체.
+
+```python
+water.phase_speed(wavelength: float, depth: float=10.0)
+    # 중력-모세관파 위상속도 (m/s).
+water.ripple_surface(name='Water', size=(4.0, 4.0), resolution=0.02, loc: Vec3=(0, 0, 0), wavelength=0.08, depth=1.0, damping=0.6, boundary='absorb', sponge=0.25, objects: bpy.types.Collection | None=None, object_strength=1.0, rain_mm_h: float=0.0, drop_impulse=0.6, events: Sequence[tuple]=(), restore=0.5, amplitude_scale=1.0, material=True)
+    # 파동 시뮬레이션 수면. resolution = 격자 간격(m).
+water.flow_material(name='River', direction_deg=0.0, speed=0.8, color: str | tuple='#2f6f73', ripple_scale=6.0, ripple_strength=0.25, foam_attr: str | None='obstacle_d', foam_radius=0.25, cycle_s=1.6)
+    # 흐르는 물 셰이더 (2-위상 flow-map 이류).
+water.flow_obstacles(surface, obstacles: bpy.types.Collection, direction_deg=0.0, trail=2.0, name='obstacle_d')
+    # 수면 정점 → 장애물까지 거리(하류 방향으로 늘린 타원 거리) 속성. 거품 꼬리 생성용.
+water.deep_material(name='Water', shallow: str | tuple='#9fd8d0', deep: str | tuple='#0b3a4a', absorption=0.6, roughness=0.02, caustics=True)
+    # 굴절(IOR 1.333) + Beer–Lambert 흡수 볼륨. 닫힌 메쉬면 깊이에 따라 색이 짙어짐.
+water.enable_caustics(water_obj, receivers: Sequence=(), lights: Sequence=())
+    # Cycles MNEE 커스틱 (수면 아래 일렁이는 빛무늬).
+water.ocean_material(name='OceanWater', color='#1d4f63', foam_attr='foam')
+    # 바다: 굴절/반사 수면 + Ocean 모디파이어 거품 속성(백파·쇄파) → 흰 거품 (풍속에 따라 증가).
+water.liquid(domain_size=(4, 2, 2), domain_loc: Vec3=(0, 0, 1), inflow=None, inflow_velocity: Vec3=(2, 0, 0), initial=None, obstacles: Sequence=(), resolution=96, spray=True, foam=True, bubbles=False, cache_dir: str | None=None, viscosity: float | None=None)
+    # Mantaflow FLIP 액체. inflow(연속 유입 메쉬) / initial(초기 물 덩어리 메쉬) / obstacles(장애물).
+```
+
+## `wind` — 씬 전역 바람: 풍속(m/s)·풍향(기상 관례: 불어오는 방향)·돌풍·난류를 한 번 정의하면
+
+```python
+wind.beaufort(n: int)
+wind.direction_vector(from_deg: float)
+    # 기상 관례: from_deg 는 바람이 '불어오는' 방위 (0=북(+Y)에서, 90=동(+X)에서). 반환은 '불어가는' 방향.
+wind.setup(speed=6.0, from_deg=270.0, gust=0.3, gust_period=4.0, turbulence=0.25, height=10.0, name='Wind')
+    # 전역 바람 생성. 반환: wind empty 오브젝트. scene['bforge_wind'] 에 파라미터 저장.
+wind.get()
+wind.apply_ocean(ocean_obj, fetch_km: float | None=None)
+    # Ocean 모디파이어를 바람에 맞춤 (JONSWAP, 풍속, 풍향, 파고/쵸피니스/거품).
+wind.apply_particles(psys, fall_speed: float | None=None)
+    # 빗방울/눈/먼지 파티클에 수평 풍속 이류 추가 (기존 낙하 속도 유지).
+wind.sway(obj, stiffness=1.0, natural_hz=0.8, damping=0.15, height: float | None=None, seed=0)
+    # 식생/깃대/전선 흔들림 (GN). stiffness 클수록 덜 휨 (풀 0.2, 관목 1, 나무 3~6, 기둥 20).
+wind.flag(name='Flag', pole_loc=(0, 0, 0), pole_h=4.0, size=(1.5, 1.0), res=30, material=None)
+    # 깃대 + 천 깃발 (바람 방향/세기 시각화). 반환 (pole, flag).
+```
+
 ## `phys` — 물리: 천(Cloth)·탄성체(Soft Body)·강체(Rigid Body)·충돌, 밀착 의상 피팅, 베이크.
 
 ```python
@@ -248,6 +361,21 @@ phys.bake(start: int | None=None, end: int | None=None)
     # 프레임을 순차 진행하며 Cloth/SoftBody/RigidBody 캐시 계산 (헤드리스 안전).
 phys.bake_to_disk()
     # 모든 point cache 를 디스크 베이크 (.blend 저장 위치 기준 blendcache_*). 저장 후 호출.
+```
+
+## `garment` — 의상 물리 디테일: 원단 늘어남(stretch) 측정 · 찢어짐(tear) · 올 나감(run/ladder).
+
+```python
+garment.set_rest(obj, rest_fn)
+    # rest_fn(local_co: Vector) -> Vector 로 휴지 형상 지정 (속성 rest_pos).
+garment.rest_tube(obj, ratio_bottom=0.65, ratio_top=0.55, length_ratio=0.85, axis='Z', bins=48)
+    # 튜브형 의상(스타킹/타이츠/소매)의 착용 전 형태.
+garment.stretch_fx(obj, name='StretchFX')
+    # 면적 연신비 `stretch` (POINT) 계산 + tear/run 기본값(1.0) 초기화. 변형 모디파이어들 '뒤'에 호출.
+garment.tear(obj, at: Sequence[float], frame: int, radius=0.02, recoil_tau=0.12, aspect=1.6, run_length=0.2, run_speed=1.5, run_width=0.0018, down_bias=0.8, wale=(0, 0, 1), edge_noise=0.35, curl=0.0015, delete=True, seed=0, name: str | None=None)
+    # 찢어짐 + 올 나감 (여러 번 호출 시 누적, 각자 시작 프레임).
+garment.stretch_stats(obj, frame: int | None=None)
+    # 현재(또는 지정) 프레임의 stretch 통계 — 검증용.
 ```
 
 ## `rig` — 리깅: 아마추어 생성, 휴머노이드 스켈레톤, 스키닝(자동/거리 기반), IK, 포즈 키, 걷기 사이클.
@@ -281,6 +409,19 @@ render.animation(path_prefix: str, video=False, start: int | None=None, end: int
 render.save(path: str)
 render.export(path: str, selection: list | None=None, apply_modifiers=True, animation=True)
     # 확장자로 포맷 결정: .glb/.gltf/.fbx/.obj/.usd(c/z)/.abc/.stl
+```
+
+## `unity` — Unity 연동 익스포트.
+
+```python
+unity.humanoid_names(arm)
+    # 본 이름 변경 (연결된 정점 그룹·제약 서브타깃은 Blender 가 자동 갱신).
+unity.prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None='convex', root_name: str | None=None)
+    # obj → Root(Empty){ name_LOD0, name_LOD1, ..., name_Collider }.
+unity.export(path: str, objects=None, animation=True, apply_modifiers=True)
+    # Unity 용 FBX. objects=None 이면 씬 전체.
+unity.install_editor_script(unity_project: str)
+    # <project>/Assets/Editor/BforgeImportPostprocessor.cs 설치.
 ```
 
 ## `report` — 씬 리포트: 요구사항 대조 검증용 JSON 요약 (오브젝트/재질/모디파이어/애니/물리/라이트/렌더).

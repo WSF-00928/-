@@ -237,75 +237,117 @@ def skin(name="Skin", tone: Color = "#e0ac8f", sss=0.25, roughness=0.45, pores=0
 
 
 def stocking(name="Stocking", color: Color = "#14110f", denier: float = 20, sheen=0.6,
-             pattern="plain", pattern_scale=40.0, gloss=0.35, edge_power=2.2):
-    """스타킹/타이츠 (반투명 나일론·망사·리브).
+             pattern="plain", pattern_scale=40.0, gloss=0.35, edge_power=2.2, dynamic=False,
+             nominal_stretch=2.2, stretch_gamma=0.8, edge_width=0.003, course_density=400.0,
+             run_width=0.0018):
+    """스타킹/타이츠 (반투명 나일론·망사·리브) + 늘어남/찢어짐 반응.
 
-    물리 근거: 원단이 시선과 수직(정면)일 때는 실 사이 틈으로 피부가 비치고,
-    곡면 가장자리(grazing)로 갈수록 실이 겹쳐 보여 불투명/진해진다.
-    → Layer Weight(Facing)로 불투명도를 base(데니어 기반)~1.0 사이에서 보간.
+    광학 모델
+    - 원단 피복률(yarn coverage) c: 정면에서 실 사이 틈으로 피부가 비침, 곡면 가장자리(grazing)는
+      실이 겹쳐 짙음 → opacity = lerp(c, 1, facing^(1/edge_power))
+    - 데니어 → 명목 피복률 c0 = 0.15 + 0.0085·D  (5D≈0.19 · 15D≈0.28 · 40D≈0.49 · 80D≈0.83)
+    dynamic=True (garment.stretch_fx / tear 필요)
+    - 늘어남: 니트 루프가 벌어져 피복률 감소  c = c0 · (s_nom / s)^γ   (s = 면적 연신비 속성 'stretch')
+      → 허벅지·굽힌 무릎이 더 비침, 실 두께가 얇아져 색도 옅어짐
+    - 찢어짐('tear'<0): 완전 투명 / 가장자리 링: 말린 실이 뭉쳐 불투명·진함 + 실밥(fray) 노이즈
+    - 구멍 주변은 원단이 수축(recoil)해 stretch 완화 → 링 바깥이 약간 더 짙어짐
+    - 올 나감('run'<0): 세로 띠 안은 루프가 풀려 가로 실(rung)만 남은 사다리 무늬
+    - 패턴 좌표는 rest_pos (원단에 고정 → 늘어나면 무늬 간격도 실제로 벌어짐)
 
-    denier : 5(초박)~15(시어)~40(세미)~80+(불투명). 불투명도 기준값 결정.
     pattern: 'plain' | 'fishnet' | 'rib' | 'sheer_shine'
-    gloss  : 0(매트)~1(광택 나일론). roughness/specular 에 반영.
-    피부 메쉬 바깥쪽에 별도 메쉬로 겹쳐 사용 (phys.fit_garment 참고).
     """
+    from .nodes import NodeExpr
+
     sh = Shader(name)
     sh.transparent()
-    base_opacity = max(0.08, min(0.97, 0.15 + 0.0085 * denier))
+    X = NodeExpr(sh.tree, -1600, 400)
+    c0 = max(0.08, min(0.97, 0.15 + 0.0085 * denier))
 
-    # 1) 시선각 기반 불투명도
-    lw = sh.node("ShaderNodeLayerWeight", Blend=0.5)
-    powr = sh.math("POWER", (lw, "Facing"), 1.0 / edge_power)
-    opacity = sh.node("ShaderNodeMapRange")
-    sh.link(powr, 0, opacity, "Value")
-    set_input(opacity, "To Min", base_opacity)
-    set_input(opacity, "To Max", 1.0)
-    opacity_out = (opacity, "Result")
+    def attr(n, kind="GEOMETRY"):
+        a = X.new("ShaderNodeAttribute", attribute_type=kind, attribute_name=n)
+        return X.out(a, "Fac"), X.out(a, "Vector")
+
+    # 좌표계: dynamic → rest_pos (원단 고정), 아니면 Object
+    if dynamic:
+        _, coord = attr("rest_pos")
+    else:
+        coord = X.out(X.new("ShaderNodeTexCoord"), "Object")
+
+    # 1) 피복률
+    if dynamic:
+        stretch, _ = attr("stretch")
+        tear, _ = attr("tear")
+        run_s, _ = attr("run_s")
+        run_a, _ = attr("run_a")
+        relax = X.smoothstep(0.0, 0.03, tear)                     # 구멍 주변 수축
+        s_eff = 1.0 + (stretch.max(0.05) - 1.0) * relax
+        cov = (c0 * ((nominal_stretch / s_eff.max(0.05)) ** stretch_gamma)).clamp(0.03, 0.98)
+    else:
+        cov = X.value(c0)
+    facing = X.out(_layer_weight(X), "Facing")
+    graze = facing ** (1.0 / edge_power)
+    opacity = cov + (1.0 - cov) * graze
 
     # 2) 직조 패턴
-    co = sh.coords("Object", scale=(pattern_scale,) * 3)
-    knit_height = None
+    pc = coord * pattern_scale
+    knit_h = None
     if pattern == "fishnet":
-        rot = sh.node("ShaderNodeMapping", Rotation=(0, 0, 0.785398))
-        sh.link(co, "Vector", rot, "Vector")
-        sep = sh.node("ShaderNodeSeparateXYZ")
-        sh.link(rot, "Vector", sep, "Vector")
-        lines = []
-        for axis in ("X", "Z"):
-            fr = sh.math("FRACT", (sep, axis))
-            d = sh.math("ABSOLUTE", (sh.math("SUBTRACT", (fr, 0), 0.5), 0))
-            lines.append(sh.math("GREATER_THAN", (d, 0), 0.42))
-        mask = sh.math("MAXIMUM", (lines[0], 0), (lines[1], 0))
-        opacity_out = (sh.math("MULTIPLY", opacity_out, (mask, 0)), 0)
-        knit_height = (mask, 0)
-        base_opacity = 1.0
+        # 45° 마름모 격자: 둘레(x+y) ± 높이(z) 대각선
+        u = (pc.x + pc.y + pc.z) * 0.7071
+        v = (pc.x + pc.y - pc.z) * 0.7071
+        lu = ((u.fract() - 0.5).abs() > 0.42)
+        lv = ((v.fract() - 0.5).abs() > 0.42)
+        mesh_mask = lu.max(lv)
+        opacity = mesh_mask * (0.6 + 0.4 * graze)
+        knit_h = mesh_mask
     elif pattern == "rib":
-        wv = sh.node("ShaderNodeTexWave", wave_type="BANDS", bands_direction="X",
-                     Scale=1.5, Distortion=0.0)
-        sh.link(co, "Vector", wv, "Vector")
-        knit_height = (wv, "Fac")
-        rib_density = sh.math("MULTIPLY_ADD", (wv, "Fac"), 0.15)  # 골 부분 0.85 ~ 이랑 1.0
-        rib_density.inputs[2].default_value = 0.85
-        opacity_out = (sh.math("MULTIPLY", opacity_out, (rib_density, 0)), 0)
-    else:  # plain / sheer_shine : 미세 니트 요철
-        wv = sh.node("ShaderNodeTexWave", wave_type="BANDS", bands_direction="Z", Scale=8.0)
-        sh.link(co, "Vector", wv, "Vector")
-        knit_height = (wv, "Fac")
+        rib = ((pc.x * 9.42).sin() + (pc.y * 9.42).sin()) * 0.25 + 0.5
+        opacity = opacity * (rib * 0.15 + 0.85)
+        knit_h = rib
+    else:  # 미세 니트(~25 코스/cm): 원거리에선 평균화되어 보이지 않을 정도의 약한 범프
+        knit_h = ((pc.z * 200.0).sin() * 0.5 + 0.5)
 
-    # 3) 원단 표면
+    base_col = rgba(color)
+    col = X.vec(base_col[0], base_col[1], base_col[2])
+
+    # 3) 찢어짐 / 올 나감 / 실밥
+    if dynamic:
+        ring = X.smoothstep(edge_width, 0.0, tear) * (tear > -0.0005)      # 가장자리 말림 링
+        fray_n, _ = X.noise(coord * 2500.0, scale=1.0, detail=1.0)
+        fray = ((fray_n > 0.45) * ring)                                     # 끊어진 실밥
+        in_run = (run_s.abs() < run_width) * (run_a < 0.0)
+        rung = (((coord.z * course_density).fract() - 0.5).abs() > 0.38)    # 남은 가로 실
+        opacity = opacity * (1.0 - in_run) + in_run * rung * (0.55 + 0.45 * graze)
+        opacity = opacity.max(ring * 0.92) * (1.0 - fray * 0.85)
+        opacity = opacity * (tear > 0.0)                                    # 구멍 = 투명
+        thin = ((s_eff.max(0.05) / nominal_stretch) ** 0.35).clamp(0.7, 1.6)  # 늘어나면 색 옅어짐
+        col = col * (thin * (1.0 - ring * 0.4))                              # 링은 실이 뭉쳐 진함
+    opacity = opacity.clamp(0.0, 1.0)
+
+    # 4) 원단 표면
     rough = 0.75 - 0.5 * gloss
     b = sh.bsdf(color, rough, Sheen=sheen, Sheen_Roughness=0.35, Sheen_Tint=(1, 1, 1),
                 Specular=0.25 + 0.5 * gloss, Anisotropic=0.4 if pattern == "sheer_shine" else 0.0)
-    if knit_height:
-        sh.bump(knit_height[0], knit_height[1], 0.08, distance=0.005, target=b)
+    X.link(col, b, "Base Color")
+    bump = sh.node("ShaderNodeBump", Strength=0.02 if pattern in ("plain", "sheer_shine") else 0.08,
+                   Distance=0.002)
+    X.link(knit_h, bump, "Height")
+    sh.links.new(bump.outputs["Normal"], b.inputs["Normal"])
 
     tr = sh.node("ShaderNodeBsdfTransparent")
     mix = sh.node("ShaderNodeMixShader")
-    sh.link(opacity_out[0], opacity_out[1], mix, "Fac")
+    X.link(opacity, mix, "Fac")
     sh.link(tr, 0, mix, 1)
     sh.link(b, 0, mix, 2)
     sh.mat["bforge_denier"] = denier
+    sh.mat["bforge_dynamic"] = int(dynamic)
     return sh.output(mix)
+
+
+def _layer_weight(X):
+    n = X.new("ShaderNodeLayerWeight")
+    n.inputs["Blend"].default_value = 0.5
+    return n
 
 
 def latex(name="Latex", color: Color = "#0a0a0a", gloss=0.95):
