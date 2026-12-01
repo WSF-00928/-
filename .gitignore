@@ -104,3 +104,9 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# bforge (Blender skill) 산출물
+__pycache__/
+*.pyc
+/out/
+/blender/out/

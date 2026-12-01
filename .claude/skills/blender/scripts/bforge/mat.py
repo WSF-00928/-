@@ -1,0 +1,466 @@
+"""셰이더/재질.
+
+- Shader: 노드 트리 빌더 (임의의 재질을 코드로 구성하는 핵심 도구)
+- principled(): Principled BSDF 단일 재질
+- 프리셋: skin, stocking(나일론/망사), latex, satin, velvet, leather, metal, glass, water,
+          emission, toon, 프로시저럴(wood/marble/rust/concrete/ground)
+모든 색상 인자는 (r,g,b) linear 또는 '#RRGGBB' (sRGB → 자동 변환).
+"""
+from __future__ import annotations
+
+import bpy
+
+from .compat import set_input, socket
+from .core import hex_color
+
+Color = tuple | str
+
+
+def rgba(c: Color) -> tuple:
+    if isinstance(c, str):
+        return hex_color(c)
+    return (*c, 1.0) if len(c) == 3 else tuple(c)
+
+
+class Shader:
+    """머티리얼 노드 빌더.
+
+    sh = Shader("Rust")
+    noise = sh.node("ShaderNodeTexNoise", Scale=8, Detail=6)
+    bsdf  = sh.bsdf(base="#884422", roughness=.7)
+    sh.link(noise, "Fac", bsdf, "Roughness")
+    sh.output(bsdf)
+    mat = sh.mat
+    """
+
+    def __init__(self, name: str, reuse: bool = False):
+        mat = bpy.data.materials.get(name) if reuse else None
+        if mat is None:
+            mat = bpy.data.materials.new(name)
+        if hasattr(mat, "use_nodes") and not mat.use_nodes:
+            mat.use_nodes = True
+        self.mat = mat
+        self.tree = mat.node_tree
+        self.nodes, self.links = self.tree.nodes, self.tree.links
+        self.nodes.clear()
+        self.out = self.nodes.new("ShaderNodeOutputMaterial")
+        self.out.location = (1200, 0)
+        self._x = -800
+
+    # -- building blocks
+    def node(self, bl_idname: str, loc=None, **inputs):
+        n = self.nodes.new(bl_idname)
+        n.location = loc or (self._x, len(self.nodes) * -40)
+        self._x += 180
+        for k, v in inputs.items():
+            key = k.replace("_", " ")
+            if key in n.inputs or k in n.inputs:
+                set_input(n, k if k in n.inputs else key, rgba(v) if _is_color_sock(n, k, key) else v)
+            elif hasattr(n, k):
+                setattr(n, k, v)
+            else:
+                set_input(n, key, v)  # 별칭 처리 (KeyError 로 오타 조기 발견)
+        return n
+
+    def link(self, a, a_sock, b, b_sock):
+        out = a.outputs[a_sock] if isinstance(a_sock, int) else socket(a, a_sock, output=True)
+        inp = b.inputs[b_sock] if isinstance(b_sock, int) else socket(b, b_sock)
+        self.links.new(out, inp)
+        return b
+
+    def bsdf(self, base: Color = (0.8, 0.8, 0.8), roughness=0.5, metallic=0.0, **extra):
+        """Principled BSDF. extra 키는 소켓 이름 (공백 대신 _ 허용, 구버전 별칭 허용)."""
+        n = self.node("ShaderNodeBsdfPrincipled", loc=(700, 0))
+        set_input(n, "Base Color", rgba(base))
+        set_input(n, "Roughness", roughness)
+        set_input(n, "Metallic", metallic)
+        for k, v in extra.items():
+            key = k.replace("_", " ")
+            set_input(n, key, rgba(v) if _is_color_sock(n, key, key) else v)
+        return n
+
+    def ramp(self, stops: list[tuple[float, Color]], interpolation="LINEAR"):
+        n = self.node("ShaderNodeValToRGB")
+        cr = n.color_ramp
+        cr.interpolation = interpolation
+        while len(cr.elements) > 1:
+            cr.elements.remove(cr.elements[-1])
+        cr.elements[0].position, cr.elements[0].color = stops[0][0], rgba(stops[0][1])
+        for pos, col in stops[1:]:
+            e = cr.elements.new(pos)
+            e.color = rgba(col)
+        return n
+
+    def math(self, op: str, a=None, b=None, clamp=False):
+        n = self.node("ShaderNodeMath", operation=op, use_clamp=clamp)
+        if a is not None and not isinstance(a, tuple):
+            n.inputs[0].default_value = a
+        if b is not None and not isinstance(b, tuple):
+            n.inputs[1].default_value = b
+        if isinstance(a, tuple):
+            self.link(a[0], a[1], n, 0)
+        if isinstance(b, tuple):
+            self.link(b[0], b[1], n, 1)
+        return n
+
+    def coords(self, kind="Object", scale=(1, 1, 1), rotation=(0, 0, 0)):
+        """텍스처 좌표 + Mapping. kind: Object|Generated|UV. 반환: mapping 노드 (출력 'Vector')."""
+        tc = self.node("ShaderNodeTexCoord")
+        mp = self.node("ShaderNodeMapping", Scale=scale, Rotation=rotation)
+        self.link(tc, kind, mp, "Vector")
+        return mp
+
+    def bump(self, height_node, height_sock="Fac", strength=0.2, distance=0.02, target=None):
+        b = self.node("ShaderNodeBump", Strength=strength, Distance=distance)
+        self.link(height_node, height_sock, b, "Height")
+        if target is not None:
+            self.link(b, "Normal", target, "Normal")
+        return b
+
+    def output(self, shader_node, sock: str | int = 0, volume=None, displacement=None):
+        self.links.new(shader_node.outputs[sock] if isinstance(sock, int) else shader_node.outputs[sock],
+                       self.out.inputs["Surface"])
+        if volume is not None:
+            self.links.new(volume.outputs[0], self.out.inputs["Volume"])
+        if displacement is not None:
+            self.links.new(displacement.outputs[0], self.out.inputs["Displacement"])
+            if hasattr(self.mat, "displacement_method"):
+                self.mat.displacement_method = "BOTH"
+        return self.mat
+
+    def transparent(self, blended=False):
+        """EEVEE 투명 처리 (Cycles 는 자동). 4.2+ / 구버전 모두."""
+        m = self.mat
+        if hasattr(m, "surface_render_method"):
+            m.surface_render_method = "BLENDED" if blended else "DITHERED"
+        if hasattr(m, "blend_method"):
+            try:
+                m.blend_method = "BLEND" if blended else "HASHED"
+            except TypeError:
+                pass
+        if hasattr(m, "use_transparency_overlap"):
+            m.use_transparency_overlap = True
+        return self
+
+
+def _is_color_sock(node, *names) -> bool:
+    for n in names:
+        if n in node.inputs:
+            return node.inputs[n].type == "RGBA"
+    return False
+
+
+def assign(obj, *mats, slot: int | None = None):
+    """재질 할당. 여러 개면 슬롯 순서대로 추가."""
+    for m in mats:
+        if slot is not None and slot < len(obj.data.materials):
+            obj.data.materials[slot] = m
+        else:
+            obj.data.materials.append(m)
+    return obj
+
+
+def assign_by_faces(obj, mat, predicate) -> None:
+    """predicate(polygon)->bool 인 면에만 mat 적용 (슬롯 자동 추가)."""
+    if mat.name not in [m.name for m in obj.data.materials if m]:
+        obj.data.materials.append(mat)
+    idx = [m.name for m in obj.data.materials].index(mat.name)
+    for p in obj.data.polygons:
+        if predicate(p):
+            p.material_index = idx
+
+
+# ================================================================ presets
+def principled(name: str, base: Color = (0.8, 0.8, 0.8), roughness=0.5, metallic=0.0, **extra):
+    sh = Shader(name)
+    return sh.output(sh.bsdf(base, roughness, metallic, **extra))
+
+
+def plastic(name="Plastic", color: Color = "#d03030", roughness=0.35):
+    return principled(name, color, roughness, Specular=0.5)
+
+
+def rubber(name="Rubber", color: Color = "#202020"):
+    return principled(name, color, 0.75, Specular=0.3)
+
+
+def ceramic(name="Ceramic", color: Color = "#f0ece4"):
+    return principled(name, color, 0.15, Coat=1.0, Coat_Roughness=0.03)
+
+
+_METALS = {
+    "gold": "#ffc356", "silver": "#fafaf5", "copper": "#f9a083", "iron": "#c4c7c7",
+    "chrome": "#dfe2e4", "brass": "#e3c47a", "aluminum": "#f5f6f6", "steel": "#b0b3b6",
+}
+
+
+def metal(name="Metal", kind="steel", roughness=0.25, brushed=False):
+    sh = Shader(name)
+    b = sh.bsdf(_METALS.get(kind, kind), roughness, 1.0)
+    if brushed:
+        set_input(b, "Anisotropic", 0.8)
+        n = sh.node("ShaderNodeTexNoise", Scale=(400.0), Detail=2.0)
+        sh.link(sh.coords("Object", scale=(1, 1, 60)), "Vector", n, "Vector")
+        sh.bump(n, "Fac", 0.05, target=b)
+    return sh.output(b)
+
+
+def glass(name="Glass", color: Color = (1, 1, 1), roughness=0.0, ior=1.45):
+    return principled(name, color, roughness, Transmission=1.0, IOR=ior)
+
+
+def water(name="Water", color: Color = "#cfe8ff", ripple=0.15):
+    sh = Shader(name)
+    b = sh.bsdf(color, 0.02, Transmission=1.0, IOR=1.333)
+    n = sh.node("ShaderNodeTexNoise", Scale=6.0, Detail=4.0)
+    sh.link(sh.coords("Object"), "Vector", n, "Vector")
+    sh.bump(n, "Fac", ripple, target=b)
+    return sh.output(b)
+
+
+def emission(name="Emission", color: Color = (1, 0.5, 0.1), strength=10.0):
+    sh = Shader(name)
+    e = sh.node("ShaderNodeEmission", Color=color, Strength=strength)
+    return sh.output(e)
+
+
+def skin(name="Skin", tone: Color = "#e0ac8f", sss=0.25, roughness=0.45, pores=0.05):
+    """SSS 피부. tone 은 피부 기본색, pores 는 미세 요철 강도."""
+    sh = Shader(name)
+    b = sh.bsdf(tone, roughness, Subsurface=sss, Subsurface_Radius=(1.0, 0.35, 0.2),
+                Subsurface_Scale=0.03, Specular=0.5)
+    if pores > 0:
+        n = sh.node("ShaderNodeTexVoronoi", Scale=180.0)
+        sh.link(sh.coords("Object"), "Vector", n, "Vector")
+        sh.bump(n, "Distance", pores, target=b)
+    return sh.output(b)
+
+
+def stocking(name="Stocking", color: Color = "#14110f", denier: float = 20, sheen=0.6,
+             pattern="plain", pattern_scale=40.0, gloss=0.35, edge_power=2.2):
+    """스타킹/타이츠 (반투명 나일론·망사·리브).
+
+    물리 근거: 원단이 시선과 수직(정면)일 때는 실 사이 틈으로 피부가 비치고,
+    곡면 가장자리(grazing)로 갈수록 실이 겹쳐 보여 불투명/진해진다.
+    → Layer Weight(Facing)로 불투명도를 base(데니어 기반)~1.0 사이에서 보간.
+
+    denier : 5(초박)~15(시어)~40(세미)~80+(불투명). 불투명도 기준값 결정.
+    pattern: 'plain' | 'fishnet' | 'rib' | 'sheer_shine'
+    gloss  : 0(매트)~1(광택 나일론). roughness/specular 에 반영.
+    피부 메쉬 바깥쪽에 별도 메쉬로 겹쳐 사용 (phys.fit_garment 참고).
+    """
+    sh = Shader(name)
+    sh.transparent()
+    base_opacity = max(0.08, min(0.97, 0.15 + 0.0085 * denier))
+
+    # 1) 시선각 기반 불투명도
+    lw = sh.node("ShaderNodeLayerWeight", Blend=0.5)
+    powr = sh.math("POWER", (lw, "Facing"), 1.0 / edge_power)
+    opacity = sh.node("ShaderNodeMapRange")
+    sh.link(powr, 0, opacity, "Value")
+    set_input(opacity, "To Min", base_opacity)
+    set_input(opacity, "To Max", 1.0)
+    opacity_out = (opacity, "Result")
+
+    # 2) 직조 패턴
+    co = sh.coords("Object", scale=(pattern_scale,) * 3)
+    knit_height = None
+    if pattern == "fishnet":
+        rot = sh.node("ShaderNodeMapping", Rotation=(0, 0, 0.785398))
+        sh.link(co, "Vector", rot, "Vector")
+        sep = sh.node("ShaderNodeSeparateXYZ")
+        sh.link(rot, "Vector", sep, "Vector")
+        lines = []
+        for axis in ("X", "Z"):
+            fr = sh.math("FRACT", (sep, axis))
+            d = sh.math("ABSOLUTE", (sh.math("SUBTRACT", (fr, 0), 0.5), 0))
+            lines.append(sh.math("GREATER_THAN", (d, 0), 0.42))
+        mask = sh.math("MAXIMUM", (lines[0], 0), (lines[1], 0))
+        opacity_out = (sh.math("MULTIPLY", opacity_out, (mask, 0)), 0)
+        knit_height = (mask, 0)
+        base_opacity = 1.0
+    elif pattern == "rib":
+        wv = sh.node("ShaderNodeTexWave", wave_type="BANDS", bands_direction="X",
+                     Scale=1.5, Distortion=0.0)
+        sh.link(co, "Vector", wv, "Vector")
+        knit_height = (wv, "Fac")
+        rib_density = sh.math("MULTIPLY_ADD", (wv, "Fac"), 0.15)  # 골 부분 0.85 ~ 이랑 1.0
+        rib_density.inputs[2].default_value = 0.85
+        opacity_out = (sh.math("MULTIPLY", opacity_out, (rib_density, 0)), 0)
+    else:  # plain / sheer_shine : 미세 니트 요철
+        wv = sh.node("ShaderNodeTexWave", wave_type="BANDS", bands_direction="Z", Scale=8.0)
+        sh.link(co, "Vector", wv, "Vector")
+        knit_height = (wv, "Fac")
+
+    # 3) 원단 표면
+    rough = 0.75 - 0.5 * gloss
+    b = sh.bsdf(color, rough, Sheen=sheen, Sheen_Roughness=0.35, Sheen_Tint=(1, 1, 1),
+                Specular=0.25 + 0.5 * gloss, Anisotropic=0.4 if pattern == "sheer_shine" else 0.0)
+    if knit_height:
+        sh.bump(knit_height[0], knit_height[1], 0.08, distance=0.005, target=b)
+
+    tr = sh.node("ShaderNodeBsdfTransparent")
+    mix = sh.node("ShaderNodeMixShader")
+    sh.link(opacity_out[0], opacity_out[1], mix, "Fac")
+    sh.link(tr, 0, mix, 1)
+    sh.link(b, 0, mix, 2)
+    sh.mat["bforge_denier"] = denier
+    return sh.output(mix)
+
+
+def latex(name="Latex", color: Color = "#0a0a0a", gloss=0.95):
+    """라텍스/에나멜/PVC: 강한 클리어코트 + 낮은 러프니스."""
+    return principled(name, color, 0.35 - 0.3 * gloss, Coat=gloss, Coat_Roughness=0.03,
+                      Specular=0.6)
+
+
+def satin(name="Satin", color: Color = "#8a1030"):
+    """새틴/실크: 이방성 반사 + 쉰."""
+    return principled(name, color, 0.3, Anisotropic=0.8, Sheen=0.4, Specular=0.5)
+
+
+def velvet(name="Velvet", color: Color = "#3a0820"):
+    return principled(name, color, 0.9, Sheen=1.0, Sheen_Roughness=0.3, Sheen_Tint=color)
+
+
+def fabric(name="Fabric", color: Color = "#556677", weave_scale=200.0, roughness=0.85):
+    """면/데님/울 등 일반 직물: 직조 범프 + 약한 쉰."""
+    sh = Shader(name)
+    b = sh.bsdf(color, roughness, Sheen=0.3)
+    wv = sh.node("ShaderNodeTexWave", wave_type="BANDS", bands_direction="DIAGONAL", Scale=weave_scale)
+    sh.link(sh.coords("Object"), "Vector", wv, "Vector")
+    sh.bump(wv, "Fac", 0.15, target=b)
+    return sh.output(b)
+
+
+def leather(name="Leather", color: Color = "#4a2a18"):
+    sh = Shader(name)
+    b = sh.bsdf(color, 0.55, Coat=0.2)
+    v = sh.node("ShaderNodeTexVoronoi", Scale=60.0)
+    sh.link(sh.coords("Object"), "Vector", v, "Vector")
+    sh.bump(v, "Distance", 0.25, target=b)
+    return sh.output(b)
+
+
+def toon(name="Toon", color: Color = "#ff6688", steps=3, shadow: Color | None = None):
+    """셀 셰이딩 (EEVEE 전용: Shader to RGB). Cycles 에선 diffuse 로 보임."""
+    sh = Shader(name)
+    diff = sh.node("ShaderNodeBsdfDiffuse", Color=color)
+    s2r = sh.node("ShaderNodeShaderToRGB")
+    sh.link(diff, 0, s2r, 0)
+    c = rgba(color)
+    shadow = rgba(shadow) if shadow else (c[0] * .35, c[1] * .35, c[2] * .45, 1)
+    stops = [(i / steps, tuple(shadow[k] + (c[k] - shadow[k]) * i / max(steps - 1, 1) for k in range(3)))
+             for i in range(steps)]
+    r = sh.ramp(stops, "CONSTANT")
+    sh.link(s2r, "Color", r, "Fac")
+    em = sh.node("ShaderNodeEmission", Strength=1.0)
+    sh.link(r, "Color", em, "Color")
+    return sh.output(em)
+
+
+def outline(obj, thickness=0.01, color: Color = (0, 0, 0)):
+    """잉크 외곽선: 반전 헐(solidify flip) + 백페이스 컬링."""
+    sh = Shader(f"{obj.name}_Outline")
+    em = sh.node("ShaderNodeEmission", Color=color)
+    m = sh.output(em)
+    m.use_backface_culling = True
+    obj.data.materials.append(m)
+    sol = obj.modifiers.new("Outline", "SOLIDIFY")
+    sol.thickness, sol.offset = thickness, 1.0
+    sol.use_flip_normals = True
+    sol.material_offset = len(obj.data.materials) - 1
+    return m
+
+
+# ---------------------------------------------------------------- procedural
+def wood(name="Wood", light: Color = "#c89a64", dark: Color = "#6b4226", ring_scale=4.0):
+    sh = Shader(name)
+    co = sh.coords("Object", scale=(1, 1, 0.15))
+    n = sh.node("ShaderNodeTexNoise", Scale=3.0, Detail=6.0, Distortion=2.0)
+    sh.link(co, "Vector", n, "Vector")
+    wv = sh.node("ShaderNodeTexWave", wave_type="RINGS", Scale=ring_scale, Distortion=6.0, Detail=3.0)
+    sh.link(co, "Vector", wv, "Vector")
+    r = sh.ramp([(0.0, dark), (0.6, light), (1.0, light)])
+    sh.link(wv, "Fac", r, "Fac")
+    b = sh.bsdf(roughness=0.55, Coat=0.15)
+    sh.link(r, "Color", b, "Base Color")
+    sh.bump(wv, "Fac", 0.1, target=b)
+    return sh.output(b)
+
+
+def marble(name="Marble", base: Color = "#efefea", vein: Color = "#3d3d42"):
+    sh = Shader(name)
+    wv = sh.node("ShaderNodeTexWave", Scale=2.0, Distortion=12.0, Detail=8.0, Detail_Scale=2.0)
+    sh.link(sh.coords("Object"), "Vector", wv, "Vector")
+    r = sh.ramp([(0.0, vein), (0.12, base), (1.0, base)])
+    sh.link(wv, "Fac", r, "Fac")
+    b = sh.bsdf(roughness=0.12, Coat=0.4)
+    sh.link(r, "Color", b, "Base Color")
+    return sh.output(b)
+
+
+def rust(name="Rust", metal_kind="steel", rust_color: Color = "#7a3a16", amount=0.5):
+    """녹슨 금속: 노이즈 마스크로 금속/녹 혼합 (metallic·roughness 동시 변화)."""
+    sh = Shader(name)
+    n = sh.node("ShaderNodeTexNoise", Scale=5.0, Detail=10.0, Roughness=0.7)
+    sh.link(sh.coords("Object"), "Vector", n, "Vector")
+    edge = 1.0 - amount
+    mask = sh.ramp([(max(0, edge - 0.08), (0, 0, 0)), (edge + 0.08, (1, 1, 1))])
+    sh.link(n, "Fac", mask, "Fac")
+    m1 = sh.bsdf(_METALS.get(metal_kind, metal_kind), 0.3, 1.0)
+    m2 = sh.bsdf(rust_color, 0.9, 0.0)
+    mix = sh.node("ShaderNodeMixShader")
+    sh.link(mask, "Color", mix, "Fac")
+    sh.link(m1, 0, mix, 1)
+    sh.link(m2, 0, mix, 2)
+    sh.bump(n, "Fac", 0.3, target=m2)
+    return sh.output(mix)
+
+
+def concrete(name="Concrete", color: Color = "#8c8a85"):
+    sh = Shader(name)
+    n = sh.node("ShaderNodeTexNoise", Scale=12.0, Detail=12.0)
+    sh.link(sh.coords("Object"), "Vector", n, "Vector")
+    r = sh.ramp([(0.3, tuple(c * 0.7 for c in rgba(color)[:3])), (0.7, color)])
+    sh.link(n, "Fac", r, "Fac")
+    b = sh.bsdf(roughness=0.9)
+    sh.link(r, "Color", b, "Base Color")
+    sh.bump(n, "Fac", 0.3, target=b)
+    return sh.output(b)
+
+
+def ground(name="Ground", a: Color = "#4f3b2a", b: Color = "#5f6b3a", scale=3.0):
+    """흙/잔디 혼합 지면."""
+    sh = Shader(name)
+    n = sh.node("ShaderNodeTexNoise", Scale=scale, Detail=8.0)
+    sh.link(sh.coords("Object"), "Vector", n, "Vector")
+    r = sh.ramp([(0.4, a), (0.6, b)])
+    sh.link(n, "Fac", r, "Fac")
+    bs = sh.bsdf(roughness=0.95)
+    sh.link(r, "Color", bs, "Base Color")
+    sh.bump(n, "Fac", 0.5, target=bs)
+    return sh.output(bs)
+
+
+def image(name: str, color_path: str, normal_path: str | None = None, roughness_path: str | None = None,
+          roughness=0.5):
+    """이미지 텍스처 PBR (UV 필요)."""
+    sh = Shader(name)
+    b = sh.bsdf(roughness=roughness)
+    t = sh.node("ShaderNodeTexImage")
+    t.image = bpy.data.images.load(color_path, check_existing=True)
+    sh.link(t, "Color", b, "Base Color")
+    if roughness_path:
+        tr = sh.node("ShaderNodeTexImage")
+        tr.image = bpy.data.images.load(roughness_path, check_existing=True)
+        tr.image.colorspace_settings.name = "Non-Color"
+        sh.link(tr, "Color", b, "Roughness")
+    if normal_path:
+        tn = sh.node("ShaderNodeTexImage")
+        tn.image = bpy.data.images.load(normal_path, check_existing=True)
+        tn.image.colorspace_settings.name = "Non-Color"
+        nm = sh.node("ShaderNodeNormalMap")
+        sh.link(tn, "Color", nm, "Color")
+        sh.link(nm, "Normal", b, "Normal")
+    return sh.output(b)

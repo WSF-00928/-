@@ -1,0 +1,11 @@
+{
+  "name": "bforge-marketplace",
+  "owner": { "name": "wsf-00928" },
+  "plugins": [
+    {
+      "name": "bforge",
+      "source": "./",
+      "description": "Self-built Blender control skill (bpy + live bridge)."
+    }
+  ]
+}

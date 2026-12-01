@@ -1,0 +1,8 @@
+{
+  "name": "bforge",
+  "version": "1.0.0",
+  "description": "Self-built Blender skill: Claude drives Blender (headless bpy or live GUI bridge) to turn prompts into models, materials (skin, sheer stockings, latex...), animation, rigging, VFX, lighting, physics and renders, verified by preview renders and scene reports.",
+  "license": "MIT",
+  "keywords": ["blender", "bpy", "3d", "animation", "vfx", "materials", "physics", "rigging"],
+  "skills": "./.claude/skills/"
+}

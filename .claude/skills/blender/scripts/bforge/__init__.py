@@ -1,0 +1,23 @@
+"""bforge — Claude 용 Blender 제어 라이브러리.
+
+빌드 스크립트에서:
+    from bforge import *
+    reset()
+    leg = geo.lathe("Leg", [...])
+    mat.assign(leg, mat.stocking(denier=15))
+    light.three_point(leg); render.camera(...); render.setup("CYCLES", 64)
+
+모듈:
+  core   씬/컬렉션/트랜스폼/색상          geo   메쉬·커브·모디파이어·셰이프키·GN
+  mat    셰이더 빌더 + 재질 프리셋         anim  키프레임·루프·노이즈·경로·드라이버
+  light  라이트·월드·무드                  fx    불/연기·파티클·폭발·바다·번개·디졸브·블룸
+  phys   천·탄성체·강체·의상 피팅·베이크   rig   아마추어·스키닝·IK·포즈·걷기
+  render 카메라·렌더 설정·출력·익스포트    report 검증용 씬 리포트
+"""
+from . import anim, compat, core, fx, geo, light, mat, phys, report, render, rig
+from .core import get, hex_color, link, collection, look_at, parent, reset, scene, set_frames, transform
+
+__all__ = ["anim", "compat", "core", "fx", "geo", "light", "mat", "phys", "report", "render", "rig",
+           "get", "hex_color", "link", "collection", "look_at", "parent", "reset", "scene", "set_frames",
+           "transform"]
+__version__ = "1.0.0"
