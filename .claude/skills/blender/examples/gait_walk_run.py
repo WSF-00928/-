@@ -11,7 +11,7 @@ def mannequin(name, arm, x, color):
                   geo.cube(f"{name}F{s}", (0.1, 0.24, 0.07), loc=(x + .1 * sx, -0.05, 0.035)),
                   geo.tube_along(f"{name}Arm{s}", [(x + .17 * sx, 0, 1.42), (x + .2 * sx, .01, 1.14), (x + .22 * sx, -.01, .8)], [.05, .042, .034], 12)]
     body = geo.join(parts, name)
-    rig.skin(body, arm, "distance")
+    rig.skin(body, arm, "distance")   # 파츠 조립 마네킹: 파츠 인식 웨이트
     mat.assign(body, mat.plastic(f"{name}Mat", color))
     return body
 

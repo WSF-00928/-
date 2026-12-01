@@ -8,6 +8,7 @@
   python forge.py exec "python code"           라이브 Blender 에 코드 한 줄 실행
   python forge.py report | screenshot PATH     라이브 씬 리포트 / 뷰포트 캡처
   python forge.py open [file.blend]            Blender GUI 를 브리지 활성 상태로 실행
+  python forge.py install-addon                브리지 애드온을 Blender 사용자 애드온에 설치 + 활성화 + 환경설정 저장
 
 run 옵션:
   --preview 1,48,96    프리뷰 렌더 프레임 (기본: 시작 프레임)     --no-preview
@@ -204,6 +205,29 @@ def cmd_open(args):
     print(f"Blender 실행 + 브리지 시작 (127.0.0.1:{PORT})")
 
 
+def cmd_install_addon(_):
+    """bridge_addon.py → <Blender 사용자 scripts>/addons/bforge_bridge.py, 활성화 후 환경설정 저장.
+    BFORGE_SCRIPTS 를 애드온 옆 설정파일로 기록해 GUI 에서도 bforge 를 찾게 함."""
+    b = find_blender()
+    if not b:
+        raise SystemExit("Blender 실행파일을 찾지 못함 (BLENDER_BIN 설정)")
+    code = (
+        "import bpy, os, shutil, addon_utils;"
+        "d=bpy.utils.user_resource('SCRIPTS', path='addons', create=True);"
+        f"shutil.copyfile(r'{BRIDGE}', os.path.join(d,'bforge_bridge.py'));"
+        f"open(os.path.join(d,'bforge_bridge.path'),'w').write(r'{HERE}');"
+        "addon_utils.modules_refresh();addon_utils.enable('bforge_bridge', default_set=True, persistent=True);"
+        "bpy.ops.wm.save_userpref();print('BFORGE_ADDON_OK', d)"
+    )
+    out = subprocess.run([b, "--background", "--python-expr", code], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace")
+    line = next((ln for ln in out.stdout.splitlines() if ln.startswith("BFORGE_ADDON_OK")), None)
+    if not line:
+        print(out.stdout[-2000:], out.stderr[-2000:])
+        raise SystemExit("애드온 설치 실패")
+    print(line.replace("BFORGE_ADDON_OK", "설치 완료:"), "→ Blender 실행 시 127.0.0.1:%d 브리지 자동 시작" % PORT)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -238,6 +262,7 @@ def main():
     sc = sub.add_parser("screenshot")
     sc.add_argument("path")
     sc.set_defaults(fn=cmd_screenshot)
+    sub.add_parser("install-addon").set_defaults(fn=cmd_install_addon)
     op = sub.add_parser("open")
     op.add_argument("file", nargs="?")
     op.set_defaults(fn=cmd_open)

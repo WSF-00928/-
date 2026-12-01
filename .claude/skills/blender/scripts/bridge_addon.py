@@ -28,7 +28,19 @@ import threading
 import bpy
 
 PORT = int(os.environ.get("BFORGE_PORT", "9877"))
-SCRIPTS_DIR = os.environ.get("BFORGE_SCRIPTS") or os.path.dirname(os.path.abspath(__file__))
+def _scripts_dir() -> str:
+    """bforge 위치: 환경변수 > 애드온 옆 bforge_bridge.path(install-addon 이 기록) > 이 파일 옆."""
+    env = os.environ.get("BFORGE_SCRIPTS")
+    if env:
+        return env
+    marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bforge_bridge.path")
+    if os.path.exists(marker):
+        with open(marker, encoding="utf-8") as f:
+            return f.read().strip()
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+SCRIPTS_DIR = _scripts_dir()
 _jobs: "queue.Queue[tuple[dict, dict, threading.Event]]" = queue.Queue()
 _state = {"server": None, "thread": None, "ns": {}}
 

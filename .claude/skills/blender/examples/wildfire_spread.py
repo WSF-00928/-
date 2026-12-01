@@ -10,7 +10,7 @@ geo.deform_verts(hill, lambda v: Vector((v.x, v.y, 1.2 * (1 / (1 + math.exp(-(v.
                                           0.15 * math.sin(v.y * 0.9) * math.cos(v.x * 0.7))))
 mat.assign(hill, mat.ground("DryGrass", "#8a7a45", "#a89a5a", scale=2.0))
 info = fire.spread(hill, ignition=[(-5.5, 0.5, 0)], fuel="grass", moisture=0.05,
-                   time_scale=25, start_frame=5, flame_scale=1.0, voxel=0.08)
+                   time_scale=25, start_frame=5, flame_scale=1.0, voxel=0.05)
 
 light.sky(sun_elevation=18, sun_rotation=200, strength=0.25)
 light.world_fog(0.004, (0.75, 0.7, 0.65))

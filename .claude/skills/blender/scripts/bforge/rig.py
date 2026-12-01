@@ -93,30 +93,96 @@ def skin(mesh_obj, arm_obj, method="auto"):
     return mod
 
 
-def _distance_weights(mesh_obj, arm_obj, falloff=4.0, max_influence=3):
-    """각 정점에서 본 선분까지 거리 역수 가중치 (상위 N개 정규화)."""
+def _islands(me) -> list[list[int]]:
+    """연결 성분(파츠)별 정점 인덱스."""
+    parent = list(range(len(me.vertices)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for e in me.edges:
+        ra, rb = find(e.vertices[0]), find(e.vertices[1])
+        if ra != rb:
+            parent[ra] = rb
+    groups: dict[int, list[int]] = {}
+    for i in range(len(me.vertices)):
+        groups.setdefault(find(i), []).append(i)
+    return list(groups.values())
+
+
+def _distance_weights(mesh_obj, arm_obj, falloff=4.0, max_influence=3, smooth_iters=3):
+    """파츠(섬) 인식 거리 웨이트 + 메쉬 위 라플라시안 스무딩.
+
+    1) 각 섬(AABB 2% 확장)을 절반 이상 관통하는 본만 영향. 1개면 강체 부착(하드서피스 파츠),
+       여러 개면 그 본들 사이에서만 굽힘 (몸통에 팔/허벅지 본이 끼어드는 일그러짐 방지)
+    2) 정점→본 선분 거리 역수^falloff, 상위 N개
+    3) 엣지 이웃 평균으로 smooth_iters 회 스무딩 후 정규화 (관절부 부드러운 굽힘)
+    """
+    from mathutils import Vector as V
     mw, aw = mesh_obj.matrix_world, arm_obj.matrix_world
-    segs = []
-    for b in arm_obj.data.bones:
-        if not b.use_deform or b.name == "root":
-            continue
-        segs.append((b.name, aw @ b.head_local, aw @ b.tail_local))
-        if not mesh_obj.vertex_groups.get(b.name):
-            mesh_obj.vertex_groups.new(name=b.name)
-    for v in mesh_obj.data.vertices:
-        p = mw @ v.co
-        ds = []
-        for name, a, b in segs:
-            ab = b - a
-            t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, 1e-9)))
-            ds.append(((p - (a + ab * t)).length, name))
-        ds.sort()
-        top = ds[:max_influence]
-        ws = [1.0 / max(d, 1e-4) ** falloff for d, _ in top]
-        tot = sum(ws)
-        for (d, name), w in zip(top, ws):
+    me = mesh_obj.data
+    segs = [(b.name, aw @ b.head_local, aw @ b.tail_local) for b in arm_obj.data.bones
+            if b.use_deform and b.name != "root"]
+    for name, _, _ in segs:
+        if not mesh_obj.vertex_groups.get(name):
+            mesh_obj.vertex_groups.new(name=name)
+    wpos = [mw @ v.co for v in me.vertices]
+    nbrs: list[list[int]] = [[] for _ in me.vertices]
+    for e in me.edges:
+        a, b = e.vertices
+        nbrs[a].append(b)
+        nbrs[b].append(a)
+    names = [n for n, _, _ in segs]
+    W = [dict() for _ in me.vertices]
+    for isl in _islands(me):
+        pts = [wpos[i] for i in isl]
+        mn = V((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+        mx = V((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+        pad = (mx - mn) * 0.02 + V((0.003, 0.003, 0.003))
+        mn, mx = mn - pad, mx + pad
+
+        def inside(p):
+            return mn.x <= p.x <= mx.x and mn.y <= p.y <= mx.y and mn.z <= p.z <= mx.z
+        # 본 선분의 절반 이상이 파츠 안을 지나야 영향 (스치는 인접 본 배제)
+        allowed = [sg for sg in segs if sum(inside(sg[1].lerp(sg[2], t / 6)) for t in range(7)) >= 4]
+        if not allowed:  # 파츠가 본보다 작음(머리·손·발 등) → 중심에 가장 가까운 본에 강체 부착
+            c = sum(pts, V()) / len(pts)
+
+            def seg_d(sg):
+                ab = sg[2] - sg[1]
+                t = max(0.0, min(1.0, (c - sg[1]).dot(ab) / max(ab.length_squared, 1e-9)))
+                return (c - (sg[1] + ab * t)).length
+            allowed = [min(segs, key=seg_d)]
+        for i in isl:
+            p = wpos[i]
+            ds = []
+            for name, a, b in allowed:
+                ab = b - a
+                t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, 1e-9)))
+                ds.append(((p - (a + ab * t)).length, name))
+            ds.sort()
+            top = ds[:max_influence]
+            ws = [1.0 / max(d, 1e-4) ** falloff for d, _ in top]
+            tot = sum(ws)
+            W[i] = {n: w / tot for (_, n), w in zip(top, ws)}
+    for _ in range(smooth_iters):
+        new = []
+        for i, wi in enumerate(W):
+            acc = dict(wi)
+            for j in nbrs[i]:
+                for n, w in W[j].items():
+                    acc[n] = acc.get(n, 0.0) + w
+            k = 1 + len(nbrs[i])
+            new.append({n: w / k for n, w in acc.items()})
+        W = new
+    for i, wi in enumerate(W):
+        top = sorted(wi.items(), key=lambda kv: -kv[1])[:max_influence]
+        tot = sum(w for _, w in top) or 1.0
+        for n, w in top:
             if w / tot > 0.01:
-                mesh_obj.vertex_groups[name].add([v.index], w / tot, "REPLACE")
+                mesh_obj.vertex_groups[n].add([i], w / tot, "REPLACE")
 
 
 def ik(arm_obj, bone: str, target, chain=2, pole=None, pole_angle=-90.0):

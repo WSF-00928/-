@@ -32,8 +32,13 @@ Blender 백엔드 (하나만 있으면 됨)
 - 설치된 Blender 4.2+ (권장, Windows/macOS/Linux 자동 탐지 또는 `BLENDER_BIN` 지정)
 - 또는 `python .claude/skills/blender/scripts/forge.py setup` → Python 3.13 + `bpy` 모듈 venv 자동 구성
 
-라이브 조작: Blender → Edit › Preferences › Add-ons › Install from Disk → `scripts/bridge_addon.py` 활성화
-(또는 `forge.py open`). 이후 Claude 가 `forge.py live …` 로 열린 씬을 직접 수정.
+라이브 조작: `python .claude/skills/blender/scripts/forge.py install-addon` (브리지 애드온 설치·활성화·저장)
+→ Blender 를 열면 127.0.0.1:9877 브리지 자동 시작 → Claude 가 `forge.py live …` 로 열린 씬을 직접 수정.
+
+Windows 한 번에 설치 (프로젝트 폴더에서):
+```powershell
+powershell -ExecutionPolicy Bypass -File .claude\skills\blender\scripts\setup_windows.ps1
+```
 
 ## 빠른 확인
 ```bash
@@ -73,5 +78,7 @@ unity.install_editor_script("<UnityProject>")                  # 임포트 시 M
 | ![](docs/previews/stocking_tear.png) | ![](docs/previews/stocking_tear_closeup.png) |
 | 불꽃 반응 (CH₄·Na·Cu·Li·K·B·에탄올·양초) | 화재 확산 (서풍 6 m/s, 오르막) |
 | ![](docs/previews/flame_chemistry.png) | ![](docs/previews/wildfire_spread.png) |
+| 산불 근접 (바람에 기운 화염 혀) | 파츠 인식 스키닝 (달리기 중 몸통 강체 유지) |
+| ![](docs/previews/wildfire_closeup.png) | ![](docs/previews/run_skinning.png) |
 | 강풍 (보퍼트 7: 나무·깃발·바다) | 생체역학 걷기 1.4 m/s · 달리기 3.5 m/s |
 | ![](docs/previews/wind_storm.png) | ![](docs/previews/gait_walk_run.png) |

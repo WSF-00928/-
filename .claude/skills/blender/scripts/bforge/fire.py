@@ -27,11 +27,11 @@ from .nodes import NodeExpr
 # hrrpua=단위면적 열방출률(kW/m²), smoke=(색, 밀도), R0=무풍 평지 확산속도(m/s), tau=화염 체류시간(s),
 # ember=잉걸 지속(τ 배수), chi_r=복사 분율
 FUELS: dict[str, dict] = {
-    "wood":      dict(T=1300, soot=0.9, blue=0.08, hrrpua=600, smoke=((0.22, 0.21, 0.2), 0.6), R0=0.004, tau=60, ember=12.0, chi_r=0.35),
-    "paper":     dict(T=1250, soot=0.8, blue=0.10, hrrpua=300, smoke=((0.5, 0.48, 0.45), 0.4), R0=0.01, tau=8, ember=1.5, chi_r=0.3),
-    "grass":     dict(T=1150, soot=0.85, blue=0.05, hrrpua=400, smoke=((0.55, 0.52, 0.46), 0.5), R0=0.03, tau=12, ember=1.8, chi_r=0.3),
-    "gasoline":  dict(T=1350, soot=1.0, blue=0.03, hrrpua=2400, smoke=((0.03, 0.03, 0.03), 1.6), R0=0.8, tau=40, ember=1.2, chi_r=0.4),
-    "diesel":    dict(T=1300, soot=1.0, blue=0.02, hrrpua=1800, smoke=((0.02, 0.02, 0.02), 1.8), R0=0.05, tau=60, ember=1.5, chi_r=0.4),
+    "wood":      dict(T=1400, soot=0.9, blue=0.08, hrrpua=600, smoke=((0.22, 0.21, 0.2), 0.6), R0=0.004, tau=60, ember=12.0, chi_r=0.35),
+    "paper":     dict(T=1350, soot=0.8, blue=0.10, hrrpua=300, smoke=((0.5, 0.48, 0.45), 0.4), R0=0.01, tau=8, ember=1.5, chi_r=0.3),
+    "grass":     dict(T=1300, soot=0.85, blue=0.05, hrrpua=400, smoke=((0.55, 0.52, 0.46), 0.5), R0=0.03, tau=12, ember=1.8, chi_r=0.3),
+    "gasoline":  dict(T=1400, soot=1.0, blue=0.03, hrrpua=2400, smoke=((0.03, 0.03, 0.03), 1.6), R0=0.8, tau=40, ember=1.2, chi_r=0.4),
+    "diesel":    dict(T=1350, soot=1.0, blue=0.02, hrrpua=1800, smoke=((0.02, 0.02, 0.02), 1.8), R0=0.05, tau=60, ember=1.5, chi_r=0.4),
     "ethanol":   dict(T=1650, soot=0.06, blue=0.9, hrrpua=600, smoke=((0.6, 0.6, 0.6), 0.0), R0=0.3, tau=30, ember=1.0, chi_r=0.2),
     "methanol":  dict(T=1700, soot=0.0, blue=0.7, hrrpua=500, smoke=((0.6, 0.6, 0.6), 0.0), R0=0.3, tau=30, ember=1.0, chi_r=0.15),
     "methane":   dict(T=2200, soot=0.0, blue=1.0, hrrpua=1500, smoke=((0.6, 0.6, 0.6), 0.0), R0=1.0, tau=999, ember=1.0, chi_r=0.15),
@@ -324,7 +324,10 @@ def spread(surface, ignition: Sequence[Vec3], fuel="grass", moisture=0.06, wind:
     _burn_gn(surface, tau)
     if char:
         _char_shader(surface, F.get("ember", 3.0))
-    front = _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke)
+    # 화염 전선 깊이 ≈ 확산속도 × 실제 체류시간 (Heskestad 의 D 로 사용)
+    depth = max(0.3, min(3.0, info["head_rate_mps"] * F["tau"]))
+    info["flame_depth_m"] = round(depth, 2)
+    front = _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke, depth)
     lamp = _front_light(surface, fuel, tau, start_frame) if light else None
     info.update({"front": front.name, "light": lamp.name if lamp else None})
     return info
@@ -363,7 +366,7 @@ def _char_shader(surface, ember_end=3.0):
         ash = X.smoothstep(3.0, 6.0, bn) * X.smoothstep(0.45, 0.7, ash_n) * 0.7   # 완전연소 부분만 회백색
         ember = X.smoothstep(0.3, 0.9, bn) * X.smoothstep(ember_end, ember_end * 0.5, bn)
         crack, _ = X.noise(X.out(X.new("ShaderNodeTexCoord"), "Object"), scale=60.0, detail=2.0)
-        ember = ember * X.smoothstep(0.45, 0.6, crack)               # 균열 사이만 적열
+        ember = ember * X.smoothstep(0.52, 0.62, crack)              # 균열 사이 점점이만 적열
         char_c = X.vec(0.02, 0.018, 0.015) * (1.0 - ash) + X.vec(0.30, 0.29, 0.28) * ash
         brown = X.vec(0.18, 0.09, 0.03)
         bs = X.new("ShaderNodeBsdfPrincipled")
@@ -372,7 +375,7 @@ def _char_shader(surface, ember_end=3.0):
         # 잉걸: 900K 흑체 (Draper point 798K 이상 가시 적열), 시간에 따라 냉각
         ek = X.blackbody(1100.0 - X.smoothstep(0.3, 3.0, bn) * 300.0)
         X.link(ek, bs, "Emission Color")
-        X.link(ember * 1.5, bs, "Emission Strength")
+        X.link(ember * 0.8, bs, "Emission Strength")
         mix = X.new("ShaderNodeMixShader")
         X.link(scorch.max(ember), mix, "Fac")
         nt.links.new(src, mix.inputs[1])
@@ -380,8 +383,8 @@ def _char_shader(surface, ember_end=3.0):
         nt.links.new(mix.outputs[0], out.inputs["Surface"])
 
 
-def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke):
-    """연소 중 정점 → 수직 점열(화염 높이) → 바람 기울기·난류 → Points to Volume."""
+def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke, depth=0.3):
+    """연소 중 정점 → 화염 원뿔(높이 L, 맥동) → 바람 기울기·난류 → Mesh to Volume → 노이즈로 화염 혀."""
     from .geo import GN
     from .core import new_object
     F = FUELS[fuel]
@@ -393,9 +396,9 @@ def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke):
         wv = Vector(wind)
         U, wdir = wv.length, (wv.normalized() if wv.length else Vector())
     # 국소 화염: 셀 직경 ~ 0.3m 기준 화염 높이
-    cell_D = 0.3
+    cell_D = depth
     Q = F["hrrpua"] * math.pi * cell_D ** 2 / 4
-    L = flame_height(Q, cell_D) * flame_scale + 0.25 * flame_scale
+    L = max(0.3, flame_height(Q, cell_D)) * flame_scale
     tilt = math.tan(wind_tilt(U, cell_D)) if U else 0.0
     me = bpy.data.meshes.new("FireFront")
     obj = new_object("FireFront", me)
@@ -412,55 +415,67 @@ def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke):
     X.link(flaming, pts, "Selection")
     # 화염 세기: 착화 직후 성장 → 정점 → 감쇠  (4u(1−u) 형태)
     intensity = (burn * (1.0 - burn) * 4.0).clamp(0.05, 1.0)
-    # 점 하나당 수직 점열
-    line = X.new("GeometryNodeMeshLine", mode="OFFSET")
-    line.inputs["Count"].default_value = 7
-    line.inputs["Offset"].default_value = (0, 0, L / 6)
+    tsec = X.out(X.new("GeometryNodeInputSceneTime"), "Seconds")
+    # 연소 정점마다 화염 원뿔 (밑면 반경 ~0.18L, 높이 L) — 정점별 무작위 위상의 맥동(f=1.5/√D)으로 높이 변화
+    cone = X.new("GeometryNodeMeshCone")
+    cone.inputs["Vertices"].default_value = 8
+    cone.inputs["Side Segments"].default_value = 6
+    cone.inputs["Radius Top"].default_value = 0.0
+    cone.inputs["Radius Bottom"].default_value = L * 0.18
+    cone.inputs["Depth"].default_value = L
+    lift = X.new("GeometryNodeTransform")
+    g.tree.links.new(cone.outputs["Mesh"], lift.inputs["Geometry"])
+    lift.inputs["Translation"].default_value = (0, 0, L / 2)
+    cpos = X.out(X.new("GeometryNodeInputPosition"), "Position")
+    st_h = X.new("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    g.tree.links.new(lift.outputs["Geometry"], st_h.inputs["Geometry"])
+    st_h.inputs["Name"].default_value = "h01"
+    X.link(cpos.z * (1.0 / L), st_h, "Value")
+    rnd = X.new("FunctionNodeRandomValue", data_type="FLOAT")
+    X.link(X.out(X.new("GeometryNodeInputIndex"), "Index"), rnd, "ID")
+    rv = X.out(rnd, "Value")
+    puff = ((tsec * (2 * math.pi * puff_hz(cell_D)) + rv * 6.283).sin() * 0.22 + 0.85) * (rv * 0.5 + 0.75)
     inst = X.new("GeometryNodeInstanceOnPoints")
     g.tree.links.new(pts.outputs["Points"], inst.inputs["Points"])
-    g.tree.links.new(line.outputs["Mesh"], inst.inputs["Instance"])
-    X.link(X.vec(1.0, 1.0, 1.0) * intensity, inst, "Scale")
+    g.tree.links.new(st_h.outputs["Geometry"], inst.inputs["Instance"])
+    w_s = intensity * 0.3 + 0.7
+    X.link(X.vec(w_s, w_s, intensity * puff), inst, "Scale")
     real = X.new("GeometryNodeRealizeInstances")
     g.tree.links.new(inst.outputs["Instances"], real.inputs["Geometry"])
+    # 바람 기울기 + 높이^1.5 비례 난류 (바닥은 연료면에 고정)
+    h_n = X.new("GeometryNodeInputNamedAttribute", data_type="FLOAT")
+    h_n.inputs["Name"].default_value = "h01"
+    hgt = X.out(h_n, "Attribute")
     pos = X.out(X.new("GeometryNodeInputPosition"), "Position")
-    tsec = X.out(X.new("GeometryNodeInputSceneTime"), "Seconds")
-    zrel = X.out(X.new("GeometryNodeInputIndex"), "Index")  # 점열 내 위치 근사용 인덱스
-    hgt = ((zrel - (zrel / 7.0).floor() * 7.0) / 6.0)        # 0(바닥)~1(끝)
-    nz, ncol = X.noise(pos * 1.3 + X.vec(0.0, 0.0, tsec * -2.0), scale=1.0, detail=3.0, w=tsec * 0.8)
-    turb = (ncol - X.vec(0.5, 0.5, 0.5)) * (hgt * L * 0.5)
+    _nz, ncol = X.noise(pos * (2.0 / L) + X.vec(0.0, 0.0, tsec * (-math.sqrt(9.81 * L) / L)), scale=1.0,
+                        detail=3.0, w=tsec * 0.8)
+    turb = (ncol - X.vec(0.5, 0.5, 0.5)) * ((hgt ** 1.5) * L * 0.6)
     lean = X.vec(wdir.x * tilt * L, wdir.y * tilt * L, 0.0) * (hgt ** 1.3)
     sp = X.new("GeometryNodeSetPosition")
     g.tree.links.new(real.outputs["Geometry"], sp.inputs["Geometry"])
     X.link(turb + lean, sp, "Offset")
-    m2p_r = (1.0 - hgt * 0.75) * (L * 0.16)
-    # 실현된 Mesh Line 은 메쉬 → Points to Volume 입력용 포인트 클라우드로 변환 (반경을 포인트 속성으로)
-    cloud = X.new("GeometryNodeMeshToPoints", mode="VERTICES")
-    g.tree.links.new(sp.outputs["Geometry"], cloud.inputs["Mesh"])
-    X.link(m2p_r, cloud, "Radius")
-    vol = X.new("GeometryNodePointsToVolume", resolution_mode="VOXEL_SIZE") if "resolution_mode" in \
-        bpy.types.GeometryNodePointsToVolume.bl_rna.properties else X.new("GeometryNodePointsToVolume")
-    g.tree.links.new(cloud.outputs["Points"], vol.inputs["Points"])
+    vol = X.new("GeometryNodeMeshToVolume")
+    g.tree.links.new(sp.outputs["Geometry"], vol.inputs["Mesh"])
     if "Resolution Mode" in vol.inputs:
         vol.inputs["Resolution Mode"].default_value = "Size"
     X.link(voxel, vol, "Voxel Size")
-    X.link(X.out(X.new("GeometryNodeInputRadius"), "Radius"), vol, "Radius")
     X.link(1.0, vol, "Density")
     fm = X.new("GeometryNodeSetMaterial")
     g.tree.links.new(vol.outputs["Volume"], fm.inputs["Geometry"])
-    fm.inputs["Material"].default_value = _front_material(fuel)
+    fm.inputs["Material"].default_value = _front_material(fuel, L)
     # Join Geometry 는 볼륨 여러 개를 합치지 못함(결과 소실) → 각 볼륨을 인스턴스로 묶음
     join = X.new("GeometryNodeGeometryToInstance")
     g.tree.links.new(fm.outputs["Geometry"], join.inputs["Geometry"])
     if smoke and F["smoke"][1] > 0:
         sm_off = X.new("GeometryNodeSetPosition")
-        g.tree.links.new(cloud.outputs["Points"], sm_off.inputs["Geometry"])
+        g.tree.links.new(pts.outputs["Points"], sm_off.inputs["Geometry"])
         X.link(X.vec(wdir.x * L * 1.2 * (tilt + 0.3), wdir.y * L * 1.2 * (tilt + 0.3), L * 1.1), sm_off, "Offset")
         sv = X.new("GeometryNodePointsToVolume")
         g.tree.links.new(sm_off.outputs["Geometry"], sv.inputs["Points"])
         if "Resolution Mode" in sv.inputs:
             sv.inputs["Resolution Mode"].default_value = "Size"
         X.link(voxel * 2, sv, "Voxel Size")
-        X.link(X.out(X.new("GeometryNodeInputRadius"), "Radius") * 2.5, sv, "Radius")
+        X.link(L * 0.35, sv, "Radius")
         X.link(1.0, sv, "Density")
         smat = X.new("GeometryNodeSetMaterial")
         g.tree.links.new(sv.outputs["Volume"], smat.inputs["Geometry"])
@@ -471,20 +486,31 @@ def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke):
     return obj
 
 
-def _front_material(fuel):
+def _front_material(fuel, L=1.0):
+    """화염 원뿔 볼륨을 상승 노이즈로 깎아 혀(tongue) 형태 + 흑체색 (노이즈 크기 ∝ 화염 높이)."""
     F = FUELS[fuel]
     sh = Shader(f"FireFront_{fuel}")
     X = NodeExpr(sh.tree)
+    fps = scene().render.fps
+    tn = sh.node("ShaderNodeValue")
+    tn.outputs[0].driver_add("default_value").driver.expression = f"frame/{fps}"
+    t = X.out(tn, 0)
     a = X.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name="density")
     den = X.out(a, "Fac")
-    heat = X.smoothstep(0.05, 1.0, den)
-    T = heat * (F["T"] - 600.0) + 600.0
+    co = X.out(X.new("ShaderNodeTexCoord"), "Object")
+    up = math.sqrt(9.81 * L)                                  # 부력 상승 속도 √(gL)
+    n, _ = X.noise(co * (2.5 / L) + X.vec(0.0, 0.0, t * (-up * 2.5 / L)), scale=1.0, detail=6.0,
+                   roughness=0.6, w=t * 0.7)
+    tongue = X.smoothstep(0.42, 0.62, n * 0.9 + den * 0.15)
+    heat = X.smoothstep(0.05, 1.0, den) * tongue
+    T = heat * (F["T"] + 300.0 - 900.0) + 900.0              # 가장자리 ~900K(암적) → 중심 T+300
     col = X.blackbody(T)
     vol = sh.node("ShaderNodeVolumePrincipled")
     X.link(X.vec(0.05, 0.05, 0.05), vol, "Color")
-    X.link(den * 0.15, vol, "Density")
+    X.link(den * tongue * 0.12, vol, "Density")
     X.link(col, vol, "Emission Color")
-    X.link(heat * heat * (F["soot"] * 8.0 + 1.0), vol, "Emission Strength")
+    # 코어는 카메라에서 포화(황백)될 만큼 밝게 — 실제 화염 사진의 노출 특성
+    X.link(heat * heat * (F["soot"] * 18.0 + 2.0), vol, "Emission Strength")
     sh.links.new(vol.outputs[0], sh.out.inputs["Volume"])
     return sh.mat
 
@@ -515,7 +541,8 @@ def _front_light(surface, fuel, tau, start_frame):
     mw = surface.matrix_world
     co = [mw @ v.co for v in me.vertices]
     area_per_v = sum(p.area for p in me.polygons) / max(1, len(me.vertices))
-    lamp = add_light("POINT", "FireFrontLight", tuple(co[0]), 0.0, kelvin(min(F["T"], 1900)), size=1.0)
+    # 화염 광원 색: 화염 전체 복사의 유효 색온도 ~1800K (사진 기준 주황빛)
+    lamp = add_light("POINT", "FireFrontLight", tuple(co[0]), 0.0, kelvin(1800), size=1.0)
     step = max(1, fps // 8)
     for f in range(sc.frame_start, sc.frame_end + 1, step):
         t = f / fps
@@ -523,7 +550,7 @@ def _front_light(surface, fuel, tau, start_frame):
         if burning:
             cen = sum(burning, Vector()) / len(burning)
             # 복사출력(W) × 보정 0.0004 (Blender 노출 기준), 넓은 전선은 광원 크기로 부드럽게
-            power = min(20000.0, F["chi_r"] * F["hrrpua"] * area_per_v * len(burning) * 1000 * 0.0004)
+            power = min(6000.0, F["chi_r"] * F["hrrpua"] * area_per_v * len(burning) * 1000 * 0.0001)
             lamp.location = cen + Vector((0, 0, 1.5))
             lamp.data.shadow_soft_size = max(0.3, (max((c - cen).length for c in burning)) * 0.5)
         else:

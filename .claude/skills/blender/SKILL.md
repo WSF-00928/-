@@ -102,7 +102,8 @@ python SKILL_DIR/scripts/forge.py run blender/scene.py -o out/scene --preview 1,
 
 ## 4. 라이브 모드 (사용자 Blender GUI 실시간 조작)
 
-사용자가 Blender 에서 `scripts/bridge_addon.py` 를 애드온으로 설치(또는 `forge.py open`)하면 127.0.0.1:9877 브리지가 열린다.
+사용자 PC 에서 `forge.py install-addon`(Windows: `scripts/setup_windows.ps1`) 1회 실행 → Blender 실행 시 127.0.0.1:9877 브리지 자동 시작.
+세션이 사용자 PC 폴더에 연결돼 있으면 Bash `_host` 로 그 PC 에서 forge.py 를 직접 실행한다.
 ```bash
 python SKILL_DIR/scripts/forge.py live blender/scene.py      # 씬 리셋 후 빌드 (--keep: 누적)
 python SKILL_DIR/scripts/forge.py exec "get('Leg').scale.z = 1.1"

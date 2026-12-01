@@ -67,7 +67,8 @@
 | 색 | 그을음 흑체 T(연료별) + 청색 화학발광(CH*, C2) 기저부 + 금속 방출선(불꽃 반응) |
 | 연료 | wood/paper/grass/gasoline/diesel/ethanol/methanol/methane/propane/hydrogen/candle/magnesium |
 | 첨가물 | sodium 황 · lithium 진홍 · strontium 적 · calcium 주황 · copper 청록 · boron 녹 · barium 연두 · potassium 연보라 · cesium 청자 · rubidium 적자 |
-| 광원 | 복사출력 χr·Q → Blender W (×0.004, 확산 전선은 ×0.0004) |
+| 광원 | 복사출력 χr·Q → Blender W (×0.004, 확산 전선은 ×0.0001) |
+| 전선 화염 높이 | D = 화염 깊이 ≈ R·τ (0.3–3 m) → Heskestad |
 | 확산 | Rothermel 형태 R = R0(1+φw+φs)ηM, 바람 cos⁺ 가중·역풍 감속·오르막 가속, Dijkstra → `ignite_t` |
 | 연소 단계 | burn=(t−ignite_t)/τ : 예열 갈변 → 화염(볼륨 전선) → 잉걸(흑체 ~1100→800 K, 균열 마스크) → 탄화 → 회백색 재 |
 
@@ -80,4 +81,4 @@
 | WIND strength | 0.1·q | 12 m/s 천/파티클 거동 실측 맞춤 |
 | 깃발 정점 질량 | 0.012 kg | 12 m/s 수평 비행 |
 | 화염 광원 W | 0.004·χr·Q[W] | AgX 기준 노출 |
-| 화재 전선 광원 | 0.0004 | 넓은 면광원 과노출 방지 |
+| 화재 전선 광원 | 0.0001 (상한 6 kW) | 넓은 면광원 과노출 방지 |

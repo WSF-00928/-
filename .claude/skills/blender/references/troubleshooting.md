@@ -25,3 +25,7 @@
 | 부모 지정 후 카메라가 아래를 봄 | `matrix_world` 미갱신 상태로 부모 역행렬 계산 | `core.parent` 가 `view_layer.update()` 선행 (수정됨) |
 | 스타킹 올 나감 띠가 끊김 | 무부호 거리의 정점 보간 오차 | 부호 횡거리 `run_s` + 범위 `run_a` (수정됨) |
 | selftest/베이크 중 Manta 크래시 | pip bpy Mantaflow 미동작 | 액체/유체 도메인 제거 후 베이크, 실제 시뮬은 설치본 Blender |
+| 파츠 조립 캐릭터에서 몸통/골반 박스가 휨 | 팔·허벅지 본이 인접 파츠에 영향 | `rig.skin(..., "distance")` 파츠 인식 웨이트(절반 이상 관통 본만, 1개면 강체) |
+| 화재 화염이 구슬 덩어리 | Points to Volume 의 균일 밀도 구 | 원뿔 메쉬 → Mesh to Volume → 노이즈 침식 (fire.spread 기본) |
+| 화염이 붉기만 함 | 낮은 방출 강도 + 흑체 저온 | 코어를 포화될 만큼 밝게(AgX 황백), 그을음 휘염 1300–1400 K |
+| 애드온 enable 이 None | 복사 직후 모듈 목록 미갱신 | `addon_utils.modules_refresh()` 후 enable (install-addon 반영) |
