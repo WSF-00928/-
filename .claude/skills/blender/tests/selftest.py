@@ -100,6 +100,12 @@ t("wind.particles", lambda: wnd.apply_particles(get("e3").particle_systems[0], 9
 t("water.phase_speed", lambda: water.phase_speed(0.05))
 t("water.ripple", lambda: water.ripple_surface("Pond", (1, 1), 0.05, loc=(30, 0, 0), rain_mm_h=5,
                                                events=[(3, (30, 0), 1.0)]))
+def _kelvin():
+    b = geo.sphere("kboat", 0.05, loc=(29.5, 0, 0))
+    anim.key(b, "location", {1: (29.5, 0, 0), 30: (30.5, 0, 0)}, "LINEAR")
+    water.kelvin_wake(get("Pond"), b)
+    assert abs(get("Pond")["bforge_kelvin"]["lambda0_m"] - 2 * math.pi * (1.0 / (29 / 24)) ** 2 / 9.81) < 1e-3
+t("water.kelvin", _kelvin)
 t("water.flow", lambda: water.flow_material())
 t("water.obstacles", lambda: water.flow_obstacles(geo.plane("river", 4, subdiv=10, loc=(34, 0, 0)), collection("Rocks")))
 t("water.deep", lambda: water.deep_material())

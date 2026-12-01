@@ -67,7 +67,7 @@ RESULT = {...}   # 선택: run.json 에 기록되는 검증용 값
 |---|---|---|
 | 걷기·달리기·점프·호흡 | `motion` | `gait(arm, speed)` · `jump(arm, h)` · `idle(arm)` · `verify_feet(arm)` |
 | 원단 늘어남·찢어짐·올 나감 | `garment` | `rest_tube` → `fit_garment` → `stretch_fx` → `tear(at, frame)` + `mat.stocking(dynamic=True)` |
-| 물결·빗방울·항적 / 흐르는 물 / 바다 | `water` | `ripple_surface(...)` / `flow_material` + `flow_obstacles` / `fx.ocean` + `wind.apply_ocean` |
+| 물결·빗방울·항적 / 흐르는 물 / 바다 | `water` | `ripple_surface(...)` + `kelvin_wake(surface, boat)` / `flow_material` + `flow_obstacles` / `fx.ocean` + `wind.apply_ocean` |
 | 바람(풍속·풍향·돌풍) | `wind` | `setup(speed, from_deg)` → `sway` · `flag` · `apply_particles` · `apply_ocean` |
 | 불·연소 화학·확산 | `fire` | `flame(fuel, additive, diameter)` · `spread(surface, ignition, fuel, moisture)` |
 | 임의 노드 수식 | `nodes` | `NodeExpr(tree)` — `+ - * / **`, `.x .length() .dot()`, `smoothstep`, `noise`, `blackbody` |
@@ -135,4 +135,4 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 예제: `stocking_leg`, `stocking_tear`(연신·찢어짐), `gait_walk_run`(생체역학 보행), `water_ripples`(파동 시뮬),
 `flame_chemistry`(불꽃 반응), `wildfire_spread`(화재 확산), `wind_storm`(바람), `fx_campfire`, `fx_showcase`,
 `physics_playground`, `character_walk` — 모두 `examples/`.
-전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (126 checks).
+전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (127 checks).

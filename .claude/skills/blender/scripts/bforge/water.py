@@ -194,6 +194,110 @@ def ripple_surface(name="Water", size=(4.0, 4.0), resolution=0.02, loc: Vec3 = (
     return obj
 
 
+# ================================================================ 1b) Kelvin wake
+def kelvin_wake(surface, boat, speed: float | None = None, forward="-Y", amplitude=0.012,
+                start_frame: int | None = None, foam_width=0.04, name="KelvinWake"):
+    """선박 항적(켈빈 파형) — 깊은 물 분산 ω²=gk 의 정위상(stationary-phase) 해를 닫힌 형태로 계산.
+
+    선체 기준 하류거리 x, 횡거리 y, r=y/x 에서 파 성분 방향 t=tanθ 는
+        2r·t² − t + r = 0  →  t₁ = 2r/(1+√(1−8r²)) (횡파),  t₂ = (1+√(1−8r²))/(4r) (발산파)
+    위상  φᵢ = (g/U²)·√(1+tᵢ²)·(x + y·tᵢ),   실근 조건 |r| ≤ 1/(2√2) → 쐐기 반각 19.47° (속도 무관)
+    횡파 파장 λ₀ = 2πU²/g, 진폭 ∝ (1−8r²)^(−1/4) (쐐기선 집중, 상한 3) · 1/√(1+x/λ₀) (거리 감쇠)
+    speed=None 이면 boat 위치 키프레임에서 평균 속도 산출. 등속 직진 가정(곡선 경로는 현재 진행방향 사용).
+    속성: 'wake_h'(항적 높이), 'wake'(선미 난류 거품 띠 0~1)
+    """
+    from .compat import fcurves_of
+    sc = scene()
+    fps = sc.render.fps
+    if speed is None:
+        fcs = [fc for fc in fcurves_of(boat) if fc.data_path == "location"]
+        if not fcs:
+            raise ValueError("speed 미지정 + boat 위치 애니메이션 없음")
+        f0 = min(kp.co.x for fc in fcs for kp in fc.keyframe_points)
+        f1 = max(kp.co.x for fc in fcs for kp in fc.keyframe_points)
+        p0 = Vector([next((fc.evaluate(f0) for fc in fcs if fc.array_index == i), 0.0) for i in range(3)])
+        p1 = Vector([next((fc.evaluate(f1) for fc in fcs if fc.array_index == i), 0.0) for i in range(3)])
+        speed = (p1 - p0).length / max((f1 - f0) / fps, 1e-6)
+        start_frame = start_frame or int(f0)
+        heading = (p1 - p0).normalized()
+    else:
+        heading = None
+    start_frame = start_frame or sc.frame_start
+    U = max(speed, 0.05)
+    k = G / (U * U)
+    lam0 = 2 * math.pi / k
+    surface["bforge_kelvin"] = {"speed_mps": round(U, 4), "lambda0_m": round(lam0, 4), "wedge_deg": 19.47}
+
+    g = GN(f"{surface.name}_{name}")
+    X = NodeExpr(g.tree)
+    oi = X.new("GeometryNodeObjectInfo", transform_space="ORIGINAL")
+    oi.inputs["Object"].default_value = boat
+    bl = X.out(oi, "Location")
+    pos = X.out(X.new("GeometryNodeInputPosition"), "Position")
+    sl = tuple(surface.location)
+    d = pos + sl - bl
+    if heading is not None:   # 경로 기반 진행방향 (등속 직진)
+        fx, fy = heading.x, heading.y
+        fwd = (fx, fy, 0.0)
+        fwdE = None
+    else:                      # 보트 Z 회전 기반
+        rot = X.out(oi, "Rotation")                              # Rotation → Vector(오일러) 암시 변환
+        ax = {"-Y": (0, -1), "Y": (0, 1), "X": (1, 0), "-X": (-1, 0)}[forward]
+        sep = X.new("ShaderNodeSeparateXYZ")
+        X.link(rot, sep, 0)
+        rzz = X.out(sep, 2)
+        c, sn = rzz.cos(), rzz.sin()
+        fwdE = X.vec(c * ax[0] - sn * ax[1], sn * ax[0] + c * ax[1], 0.0)
+    if fwdE is None:
+        xb = d.dot((-fwd[0], -fwd[1], 0.0))                    # 하류(선미 뒤) 거리
+        yb = d.dot((-fwd[1], fwd[0], 0.0))                     # 횡거리
+    else:
+        xb = d.dot(fwdE * -1.0)
+        perp = X.vec(fwdE.y * -1.0, fwdE.x, 0.0)
+        yb = d.dot(perp)
+    xs = xb.max(1e-3)
+    r = yb / xs
+    sdisc = 1.0 - r * r * 8.0
+    valid = (sdisc > 0.0) * (xb > 0.0)
+    sq = sdisc.max(0.0).sqrt()
+    t1 = (r * 2.0) / (1.0 + sq)
+    r_abs = r.abs().max(1e-4)
+    r_sgn = X.math("SIGN", r)
+    t2 = (1.0 + sq) / (r_abs * 4.0) * _signed(X, r_sgn)
+    ph1 = (1.0 + t1 * t1).sqrt() * (xb + yb * t1) * k
+    ph2 = (1.0 + t2 * t2).sqrt() * (xb + yb * t2) * k
+    cusp = (sdisc.max(1e-3) ** -0.25).min(3.0)
+    w2 = X.smoothstep(0.06, 0.2, r.abs()) * 0.8
+    decay = (1.0 + xb * (1.0 / lam0)) ** -0.5
+    # 항적 길이: 출발 이후 이동 거리까지만 (출발점에서 부드럽게 소멸)
+    tsec = X.out(X.new("GeometryNodeInputSceneTime"), "Seconds")
+    travelled = ((tsec - start_frame / fps) * U).max(0.0)
+    reach = X.smoothstep(travelled, travelled - lam0 * 1.5, xb)
+    near = X.smoothstep(0.0, lam0 * 0.25, xb)                   # 선체 직후 완만한 시작
+    h = ((ph1 + math.pi / 4).cos() + w2 * (ph2 - math.pi / 4).cos()) * cusp * decay * valid * reach * near
+    h = h * amplitude
+    foam = (yb * yb * (-1.0 / (foam_width * foam_width))).exp() * valid * reach * 0.7 * \
+        X.smoothstep(lam0 * 3, 0.0, xb)
+    sp = X.new("GeometryNodeSetPosition")
+    g.tree.links.new(g.input.outputs["Geometry"], sp.inputs["Geometry"])
+    X.link(X.vec(0.0, 0.0, 1.0) * h, sp, "Offset")
+    st1 = X.new("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    g.tree.links.new(sp.outputs["Geometry"], st1.inputs["Geometry"])
+    st1.inputs["Name"].default_value = "wake"
+    X.link(foam, st1, "Value")
+    st2 = X.new("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    g.tree.links.new(st1.outputs["Geometry"], st2.inputs["Geometry"])
+    st2.inputs["Name"].default_value = "wake_h"
+    X.link(h, st2, "Value")
+    g.tree.links.new(st2.outputs["Geometry"], g.output.inputs["Geometry"])
+    return g.attach(surface, name)
+
+
+def _signed(X, sgn):
+    """sign 값(−1/0/1)에서 0 을 +1 로 치환."""
+    return sgn + X.math("COMPARE", sgn, 0.0, 0.0)
+
+
 # ================================================================ 2) flowing water
 def flow_material(name="River", direction_deg=0.0, speed=0.8, color: str | tuple = "#2f6f73",
                   ripple_scale=6.0, ripple_strength=0.25, foam_attr: str | None = "obstacle_d",
@@ -272,15 +376,27 @@ def flow_obstacles(surface, obstacles: bpy.types.Collection, direction_deg=0.0, 
 
 # ================================================================ 3) deep water material
 def deep_material(name="Water", shallow: str | tuple = "#9fd8d0", deep: str | tuple = "#0b3a4a",
-                  absorption=0.6, roughness=0.02, caustics=True):
-    """굴절(IOR 1.333) + Beer–Lambert 흡수 볼륨. 닫힌 메쉬면 깊이에 따라 색이 짙어짐."""
+                  absorption=0.6, roughness=0.02, caustics=True, foam_attr: str | None = "wake"):
+    """굴절(IOR 1.333) + Beer–Lambert 흡수 볼륨. 닫힌 메쉬면 깊이에 따라 색이 짙어짐.
+    foam_attr: 항적 거품 속성 (kelvin_wake 의 'wake') — 없으면 0 이라 영향 없음."""
     sh = Shader(name)
     b = sh.bsdf(shallow, roughness, Transmission=1.0, IOR=1.333, Specular=0.5)
     vol = sh.node("ShaderNodeVolumeAbsorption")
     c = rgba(deep)
     vol.inputs["Color"].default_value = c
     vol.inputs["Density"].default_value = absorption
-    m = sh.output(b, volume=vol)
+    surf = b
+    if foam_attr:
+        X = NodeExpr(sh.tree)
+        at = X.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name=foam_attr)
+        n, _ = X.noise(X.out(X.new("ShaderNodeTexCoord"), "Object"), scale=40.0, detail=6.0)
+        fm = X.smoothstep(0.25, 0.7, X.out(at, "Fac") * (n * 0.9 + 0.4))
+        fb = sh.bsdf((0.92, 0.94, 0.95), 0.55, Subsurface=0.2)
+        surf = sh.node("ShaderNodeMixShader")
+        X.link(fm, surf, "Fac")
+        sh.links.new(b.outputs[0], surf.inputs[1])
+        sh.links.new(fb.outputs[0], surf.inputs[2])
+    m = sh.output(surf, volume=vol)
     m["bforge_caustics"] = int(caustics)
     return m
 

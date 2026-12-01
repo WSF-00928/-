@@ -56,6 +56,7 @@
 | 숨쉬기·대기 동작 | `motion.idle` |
 | 무릎 굽히면 늘어나 비침 / 스타킹 찢어짐·올 나감 | `garment.stretch_fx` / `garment.tear(at, frame, run_length)` + `stocking(dynamic=True)` |
 | 물결·파문·빗방울·지나간 자국(항적) | `water.ripple_surface(objects=, rain_mm_h=, events=)` |
+| 배·보트 V자 항적, 물살 가르기 | `water.kelvin_wake(surface, boat)` (속도 자동, 쐐기 19.47°) |
 | 흐르는 강·개울·바위 거품 | `water.flow_material` + `water.flow_obstacles` |
 | 깊은 물 색·물속 빛무늬 | `water.deep_material` + `water.enable_caustics` |
 | 바람 N m/s, ○풍, 돌풍, 강풍/태풍 | `wind.setup(speed or beaufort(n), from_deg, gust)` → 천/파티클/연기 자동 반응 |

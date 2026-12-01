@@ -39,13 +39,15 @@
 | 수치해 | 감쇠 파동방정식 + 약한 복원항, symplectic Euler, CFL ≤ 0.45 자동 서브스텝, GN Simulation+Repeat Zone |
 | 충격 | **부피 보존**(적분 0) — 리커 (2−r²/σ²)e^{−r²/2σ²} / 빗방울은 이산 라플라시안형. 단일 부호 충격은 2D 파동방정식에서 링이 생기지 않음(비물리) |
 | 빗방울 | 강우강도 mm/h → 2 mm 빗방울 충돌률 /m²/s |
-| 물체 | 컬렉션 근접 → 수면 강제 하강 스프링 → 이동 시 항적 |
+| 물체 | 컬렉션 근접 → 수면 강제 하강 스프링 → 이동 시 근거리 교란 |
+| 켈빈 항적 | 깊은 물 분산 ω²=gk 정위상 해: 2r t²−t+r=0 → 횡파 t₁·발산파 t₂, 위상 (g/U²)√(1+t²)(x+yt), 쐐기 19.47°, λ₀=2πU²/g `kelvin_wake` |
 | 경계 | 스펀지 흡수층(열린 수면) / 반사 |
 | 흐름 | 2-위상 flow-map 이류 (맥동 없음), 장애물 하류 거품 꼬리 `flow_obstacles` |
 | 광학 | IOR 1.333, Beer–Lambert 흡수 볼륨, MNEE 커스틱 `enable_caustics` |
 | 바다 | Ocean JONSWAP + `wind.apply_ocean` (풍속·풍향·fetch·백파) |
 
-검증: `obj["bforge_ripple"]` (c, dx, substeps), 프레임별 h 최소/최대(양·음 모두 존재해야 정상 파문).
+검증: `obj["bforge_ripple"]` (c, dx, substeps), 프레임별 h 최소/최대(양·음 모두 존재해야 정상 파문),
+`obj["bforge_kelvin"]` (U, λ₀) + `wake_h` 속성에서 측정한 쐐기각 = 19.47° (실측 확인).
 **프리뷰 전 `--bake` 필수** (시뮬레이션은 프레임 순차 진행 필요).
 
 ## 4. 바람 — `wind`

@@ -310,11 +310,13 @@ water.phase_speed(wavelength: float, depth: float=10.0)
     # 중력-모세관파 위상속도 (m/s).
 water.ripple_surface(name='Water', size=(4.0, 4.0), resolution=0.02, loc: Vec3=(0, 0, 0), wavelength=0.08, depth=1.0, damping=0.6, boundary='absorb', sponge=0.25, objects: bpy.types.Collection | None=None, object_strength=1.0, rain_mm_h: float=0.0, drop_impulse=0.6, events: Sequence[tuple]=(), restore=0.5, amplitude_scale=1.0, material=True)
     # 파동 시뮬레이션 수면. resolution = 격자 간격(m).
+water.kelvin_wake(surface, boat, speed: float | None=None, forward='-Y', amplitude=0.012, start_frame: int | None=None, foam_width=0.04, name='KelvinWake')
+    # 선박 항적(켈빈 파형) — 깊은 물 분산 ω²=gk 의 정위상(stationary-phase) 해를 닫힌 형태로 계산.
 water.flow_material(name='River', direction_deg=0.0, speed=0.8, color: str | tuple='#2f6f73', ripple_scale=6.0, ripple_strength=0.25, foam_attr: str | None='obstacle_d', foam_radius=0.25, cycle_s=1.6)
     # 흐르는 물 셰이더 (2-위상 flow-map 이류).
 water.flow_obstacles(surface, obstacles: bpy.types.Collection, direction_deg=0.0, trail=2.0, name='obstacle_d')
     # 수면 정점 → 장애물까지 거리(하류 방향으로 늘린 타원 거리) 속성. 거품 꼬리 생성용.
-water.deep_material(name='Water', shallow: str | tuple='#9fd8d0', deep: str | tuple='#0b3a4a', absorption=0.6, roughness=0.02, caustics=True)
+water.deep_material(name='Water', shallow: str | tuple='#9fd8d0', deep: str | tuple='#0b3a4a', absorption=0.6, roughness=0.02, caustics=True, foam_attr: str | None='wake')
     # 굴절(IOR 1.333) + Beer–Lambert 흡수 볼륨. 닫힌 메쉬면 깊이에 따라 색이 짙어짐.
 water.enable_caustics(water_obj, receivers: Sequence=(), lights: Sequence=())
     # Cycles MNEE 커스틱 (수면 아래 일렁이는 빛무늬).
