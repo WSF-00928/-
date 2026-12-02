@@ -414,21 +414,64 @@ def enable_caustics(water_obj, receivers: Sequence = (), lights: Sequence = ()):
             lo.data.cycles.is_caustics_light = True
 
 
-def ocean_material(name="OceanWater", color="#1d4f63", foam_attr="foam"):
-    """바다: 굴절/반사 수면 + Ocean 모디파이어 거품 속성(백파·쇄파) → 흰 거품 (풍속에 따라 증가)."""
+def ocean_material(name="OceanWater", color="#1d4f63", foam_attr=None):
+    """바다 수면 + 파고 기반 백파(whitecap).
+
+    Ocean 모디파이어 foam 속성은 저해상도에서 사실상 coverage 상수라 쓰지 않는다.
+    대신 파 마루(높이 상위 구간)에 거품 — 임계값은 calibrate_whitecaps() 가
+    Monahan & O'Muircheartaigh(1980) 백파 피복률 W = 3.84e-6·U^3.41 에 맞춰 설정.
+    """
     sh = Shader(name)
     X = NodeExpr(sh.tree)
     b = sh.bsdf(color, 0.03, Transmission=0.7, IOR=1.333, Specular=0.5)
-    at = X.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name=foam_attr)
-    fa = X.out(at, "Fac")
-    n, _ = X.noise(X.out(X.new("ShaderNodeTexCoord"), "Object"), scale=3.0, detail=8.0)
-    foam = X.smoothstep(0.15, 0.6, fa * (n * 0.8 + 0.6))
+    lo, hi = sh.node("ShaderNodeValue"), sh.node("ShaderNodeValue")
+    lo.label, hi.label = "foam_lo", "foam_hi"
+    lo.outputs[0].default_value, hi.outputs[0].default_value = 1e3, 1e3 + 1   # 보정 전: 거품 없음
+    z = X.out(X.new("ShaderNodeTexCoord"), "Object").z
+    n, _ = X.noise(X.out(X.new("ShaderNodeTexCoord"), "Object"), scale=0.8, detail=8.0)
+    crest = X.map_range(z + (n - 0.5) * 0.4 * (X.out(hi, 0) - X.out(lo, 0)), X.out(lo, 0), X.out(hi, 0))
+    streak, _ = X.noise(X.out(X.new("ShaderNodeTexCoord"), "Object") * (1.0, 4.0, 1.0), scale=3.0, detail=4.0)
+    foam = crest * X.smoothstep(0.35, 0.6, streak + crest * 0.3)
     fb = sh.bsdf((0.9, 0.93, 0.95), 0.5, Subsurface=0.3)
     mix = sh.node("ShaderNodeMixShader")
     X.link(foam, mix, "Fac")
     sh.links.new(b.outputs[0], mix.inputs[1])
     sh.links.new(fb.outputs[0], mix.inputs[2])
     return sh.output(mix)
+
+
+def whitecap_fraction(U: float) -> float:
+    """Monahan & O'Muircheartaigh(1980): 해면 백파 피복률 (0~1)."""
+    return min(1.0, 3.84e-6 * max(U, 0.0) ** 3.41)
+
+
+def calibrate_whitecaps(ocean_obj, U: float | None = None, frame: int | None = None) -> dict:
+    """평가된 파고 분포에서 상위 W 구간이 거품이 되도록 셰이더 임계값 설정."""
+    sc = scene()
+    m = next(m for m in ocean_obj.modifiers if m.type == "OCEAN")
+    U = m.wind_velocity if U is None else U
+    W = whitecap_fraction(U)
+    cur = sc.frame_current
+    sc.frame_set(frame if frame is not None else (sc.frame_start + sc.frame_end) // 2)
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = ocean_obj.evaluated_get(dg).to_mesh()
+    zs = sorted(v.co.z for v in me.vertices)
+    ocean_obj.evaluated_get(dg).to_mesh_clear()
+    sc.frame_set(cur)
+    n = len(zs)
+    q = lambda p: zs[min(n - 1, max(0, int(p * n)))]
+    hi_v = q(1.0 - W * 0.3) if W > 0 else zs[-1] + 1
+    lo_v = q(1.0 - W) if W > 0 else zs[-1] + 0.5
+    for mat in ocean_obj.data.materials:
+        if mat and mat.node_tree:
+            for nd in mat.node_tree.nodes:
+                if nd.label == "foam_lo":
+                    nd.outputs[0].default_value = lo_v
+                elif nd.label == "foam_hi":
+                    nd.outputs[0].default_value = max(hi_v, lo_v + 1e-3)
+    info = {"wind_mps": round(U, 2), "whitecap_fraction": round(W, 4), "z_lo": round(lo_v, 3), "z_hi": round(hi_v, 3)}
+    ocean_obj["bforge_whitecaps"] = info
+    return info
 
 
 # ================================================================ 4) Mantaflow liquid

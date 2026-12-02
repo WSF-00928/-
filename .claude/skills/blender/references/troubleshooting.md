@@ -1,6 +1,6 @@
 # 트러블슈팅 / 버전 호환
 
-실측 기준: Blender 5.3 (pip bpy) 헤드리스, Linux, GPU 없음. 4.2 LTS–5.x 호환은 `bforge/compat.py` 가 흡수.
+실측 기준: Blender **4.2.23 LTS · 4.5.4 LTS · 5.3.0** (pip bpy) 헤드리스, Linux, GPU 없음 — 3개 버전 모두 셀프테스트 127/127, 예제 11/11 통과. 버전 차이는 `bforge/compat.py` 가 흡수.
 
 | 증상 | 원인 | 해결 |
 |---|---|---|
@@ -29,3 +29,11 @@
 | 화재 화염이 구슬 덩어리 | Points to Volume 의 균일 밀도 구 | 원뿔 메쉬 → Mesh to Volume → 노이즈 침식 (fire.spread 기본) |
 | 화염이 붉기만 함 | 낮은 방출 강도 + 흑체 저온 | 코어를 포화될 만큼 밝게(AgX 황백), 그을음 휘염 1300–1400 K |
 | 애드온 enable 이 None | 복사 직후 모듈 목록 미갱신 | `addon_utils.modules_refresh()` 후 enable (install-addon 반영) |
+| 4.x 에서 화재 확산이 `StopIteration` | Mesh/Points to Volume 해상도 모드가 4.x 는 노드 속성(5.x 는 메뉴 소켓) → Voxel Size 소켓 비활성 | `compat.volume_voxel_size()` (수정됨) |
+| 4.2 에서 vignette `TypeError` | Blur `Size` 가 4.2 는 float 배율(5.x 는 픽셀 벡터) | 타입별 분기 (수정됨) |
+| 강풍 바다 전체가 흰색 | Ocean foam 속성은 저해상도에서 coverage 상수 오프셋 | 파고 상위 W(Monahan 1980) 구간 백파 `water.calibrate_whitecaps` (수정됨) |
+| 서로 다른 크기 프리뷰 합치기 크래시 | contact_sheet 가 동일 크기 가정 | 첫 장 크기로 스케일 (수정됨) |
+| Windows: 한글 출력 깨짐/SUMMARY 파싱 실패 | 파이프 기본 인코딩 cp949 | `_runner.py`·`forge.py` stdout UTF-8 재설정 (수정됨) |
+| Windows: setup_windows.ps1 파싱 오류 | PowerShell 5.1 은 BOM 없는 UTF-8 을 ANSI 로 읽음 | 스크립트 ASCII 전용 + BOM + CRLF (수정됨) |
+| Blender 2개 실행 시 애드온 활성화 실패 | 브리지 포트 9877 중복 | 바인드 실패 시 경고 후 계속 (수정됨), Windows 에서 SO_REUSEADDR 미사용 |
+| `forge.py live` 가 스택트레이스로 종료 | Blender/브리지 미실행 | 연결 실패 안내 메시지 (수정됨) |

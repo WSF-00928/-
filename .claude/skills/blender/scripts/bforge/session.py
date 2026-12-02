@@ -89,6 +89,8 @@ def contact_sheet(paths: list[str], out: str, cols: int = 3) -> str:
     rows = (len(imgs) + cols - 1) // cols
     sheet = np.zeros((rows * h, cols * w, 4), dtype=np.float32)
     for i, im in enumerate(imgs):
+        if tuple(im.size) != (w, h):  # 해상도/종횡비가 다른 이미지는 첫 장 크기로 맞춤
+            im.scale(w, h)
         r, c = divmod(i, cols)
         px = np.array(im.pixels[:], dtype=np.float32).reshape(h, w, 4)
         y0 = (rows - 1 - r) * h  # Blender 픽셀은 아래→위

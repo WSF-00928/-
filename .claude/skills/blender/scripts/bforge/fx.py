@@ -287,8 +287,10 @@ def ocean(size=50.0, resolution=12, wave_scale=1.5, choppiness=1.0, wind=10.0, f
     m.keyframe_insert("time", frame=f1)
     from .anim import set_interp
     set_interp(obj, "LINEAR", path_filter=m.path_from_id("time"))
-    from .water import ocean_material
+    from .water import calibrate_whitecaps, ocean_material
     obj.data.materials.append(ocean_material("OceanWater") if foam else water("OceanWater", "#2a6f8f", ripple=0.05))
+    if foam:
+        calibrate_whitecaps(obj, wind)
     return obj
 
 
@@ -429,10 +431,14 @@ def vignette(strength=0.4, softness=0.3):
         elif hasattr(mask, k.lower()):
             setattr(mask, k.lower(), v if not isinstance(v, tuple) else v[0])
     blur = tree.nodes.new("CompositorNodeBlur")
-    if "Size" in blur.inputs:
-        blur.inputs["Size"].default_value = (300 * softness, 300 * softness)
-    else:
-        blur.size_x = blur.size_y = int(300 * softness)
+    px = int(300 * softness)
+    sz = blur.inputs.get("Size")
+    if sz is not None and sz.type == "VECTOR":           # 5.x: 픽셀 크기 벡터 소켓
+        sz.default_value = (px, px)
+    else:                                                 # 4.x: size_x/size_y 속성 (+ Size 배율 소켓)
+        blur.size_x = blur.size_y = px
+        if sz is not None:
+            sz.default_value = 1.0
     tree.links.new(mask.outputs[0], blur.inputs["Image"])
     # 5.x 컴포지터는 ShaderNodeMix 공용, 4.x 는 CompositorNodeMixRGB
     mix_id = "CompositorNodeMixRGB" if hasattr(bpy.types, "CompositorNodeMixRGB") else "ShaderNodeMix"

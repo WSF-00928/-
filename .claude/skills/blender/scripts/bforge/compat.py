@@ -143,3 +143,13 @@ def override(obj=None, objects=None):
     ctx["selected_objects"] = sel
     ctx["selected_editable_objects"] = sel
     return ctx
+
+
+def volume_voxel_size(node, size: float) -> None:
+    """Mesh/Points to Volume 해상도를 '복셀 크기' 모드로. 5.x = 메뉴 소켓, 4.x = 노드 속성."""
+    if "Resolution Mode" in node.inputs:
+        node.inputs["Resolution Mode"].default_value = "Size"
+    elif hasattr(node, "resolution_mode"):
+        node.resolution_mode = "VOXEL_SIZE"
+    sock = next(s for s in node.inputs if s.name == "Voxel Size")
+    sock.default_value = size

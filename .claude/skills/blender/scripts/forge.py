@@ -29,6 +29,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+for _st in (sys.stdout, sys.stderr):  # Windows 콘솔/파이프에서 한글 깨짐 방지
+    try:
+        _st.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE / "_runner.py"
 BRIDGE = HERE / "bridge_addon.py"
@@ -40,6 +46,8 @@ _BLENDER_CANDIDATES = [
     *sorted(Path("C:/Program Files/Blender Foundation").glob("Blender*/blender.exe"), reverse=True),
     *sorted(Path(os.environ.get("LOCALAPPDATA", "C:/x")).glob("Programs/Blender Foundation/Blender*/blender.exe"),
             reverse=True),
+    Path("C:/Program Files (x86)/Steam/steamapps/common/Blender/blender.exe"),
+    Path("C:/Program Files/Steam/steamapps/common/Blender/blender.exe"),
     # macOS
     Path("/Applications/Blender.app/Contents/MacOS/Blender"),
     # Linux
@@ -130,8 +138,11 @@ def cmd_run(args):
         "bake": args.bake, "anim": args.anim or args.video, "video": args.video, "final": args.final,
     }
     env = {**os.environ, "BFORGE_ARGS": json.dumps(payload)}
-    proc = subprocess.run(prefix, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=args.timeout)
+    try:
+        proc = subprocess.run(prefix, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"시간 초과 ({args.timeout}s) — --timeout 증가 또는 --samples/--pct 감소, 시뮬 프레임 축소")
     summary = next((ln[len("BFORGE_SUMMARY "):] for ln in proc.stdout.splitlines()
                     if ln.startswith("BFORGE_SUMMARY ")), None)
     noise = ("Fra:", "Saved:", " | ", "Time:", "Blender quit", "Read prefs", "Warning: ")
@@ -174,6 +185,14 @@ def _recv(s, n):
     return buf
 
 
+def _send_checked(msg: dict) -> dict:
+    try:
+        return _send(msg)
+    except (ConnectionRefusedError, OSError) as e:
+        raise SystemExit(f"브리지 연결 실패 (127.0.0.1:{PORT}): {e}\n"
+                         "→ Blender 실행 여부 확인, 미설치 시 `python forge.py install-addon` 후 Blender 재시작")
+
+
 def _print_live(res: dict):
     print(json.dumps(res, ensure_ascii=False, indent=1))
     if not res.get("ok"):
@@ -181,19 +200,19 @@ def _print_live(res: dict):
 
 
 def cmd_live(args):
-    _print_live(_send({"cmd": "exec", "file": str(Path(args.build).resolve()), "reset": not args.keep}))
+    _print_live(_send_checked({"cmd": "exec", "file": str(Path(args.build).resolve()), "reset": not args.keep}))
 
 
 def cmd_exec(args):
-    _print_live(_send({"cmd": "exec", "code": args.code, "reset": False}))
+    _print_live(_send_checked({"cmd": "exec", "code": args.code, "reset": False}))
 
 
 def cmd_report(_):
-    _print_live(_send({"cmd": "report"}))
+    _print_live(_send_checked({"cmd": "report"}))
 
 
 def cmd_screenshot(args):
-    _print_live(_send({"cmd": "screenshot", "path": str(Path(args.path).resolve())}))
+    _print_live(_send_checked({"cmd": "screenshot", "path": str(Path(args.path).resolve())}))
 
 
 def cmd_open(args):
@@ -215,7 +234,7 @@ def cmd_install_addon(_):
         "import bpy, os, shutil, addon_utils;"
         "d=bpy.utils.user_resource('SCRIPTS', path='addons', create=True);"
         f"shutil.copyfile(r'{BRIDGE}', os.path.join(d,'bforge_bridge.py'));"
-        f"open(os.path.join(d,'bforge_bridge.path'),'w').write(r'{HERE}');"
+        f"open(os.path.join(d,'bforge_bridge.path'),'w',encoding='utf-8').write(r'{HERE}');"
         "addon_utils.modules_refresh();addon_utils.enable('bforge_bridge', default_set=True, persistent=True);"
         "bpy.ops.wm.save_userpref();print('BFORGE_ADDON_OK', d)"
     )

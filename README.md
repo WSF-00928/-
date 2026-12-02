@@ -28,6 +28,8 @@ Claude 가 **bpy 코드를 작성 → Blender 를 직접 실행/조종 → 프�
 2. **다른 프로젝트에서 사용 (플러그인)**: `/plugin marketplace add wsf-00928/-` → `/plugin install bforge`
 3. **수동**: `.claude/skills/blender` 폴더를 `~/.claude/skills/blender` 로 복사.
 
+검증 버전: Blender 4.2 LTS · 4.5 LTS · 5.3 (셀프테스트 127/127, 예제 11/11)
+
 Blender 백엔드 (하나만 있으면 됨)
 - 설치된 Blender 4.2+ (권장, Windows/macOS/Linux 자동 탐지 또는 `BLENDER_BIN` 지정)
 - 또는 `python .claude/skills/blender/scripts/forge.py setup` → Python 3.13 + `bpy` 모듈 venv 자동 구성

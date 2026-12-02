@@ -128,8 +128,14 @@ def start():
     if _state["server"]:
         return
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", PORT))
+    if os.name != "nt":  # Windows 의 SO_REUSEADDR 는 포트 중복 점유를 허용하므로 사용하지 않음
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind(("127.0.0.1", PORT))
+    except OSError as e:  # Blender 를 두 개 띄운 경우 등 — 애드온 활성화는 유지
+        srv.close()
+        print(f"[bforge] port {PORT} in use ({e}); bridge not started in this Blender instance")
+        return
     srv.listen(4)
     _state["server"] = srv
     _state["thread"] = threading.Thread(target=_serve, args=(srv,), daemon=True)

@@ -456,9 +456,8 @@ def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke, depth=0.3
     X.link(turb + lean, sp, "Offset")
     vol = X.new("GeometryNodeMeshToVolume")
     g.tree.links.new(sp.outputs["Geometry"], vol.inputs["Mesh"])
-    if "Resolution Mode" in vol.inputs:
-        vol.inputs["Resolution Mode"].default_value = "Size"
-    X.link(voxel, vol, "Voxel Size")
+    from .compat import volume_voxel_size
+    volume_voxel_size(vol, voxel)
     X.link(1.0, vol, "Density")
     fm = X.new("GeometryNodeSetMaterial")
     g.tree.links.new(vol.outputs["Volume"], fm.inputs["Geometry"])
@@ -472,9 +471,7 @@ def _front_object(surface, fuel, tau, flame_scale, voxel, wind, smoke, depth=0.3
         X.link(X.vec(wdir.x * L * 1.2 * (tilt + 0.3), wdir.y * L * 1.2 * (tilt + 0.3), L * 1.1), sm_off, "Offset")
         sv = X.new("GeometryNodePointsToVolume")
         g.tree.links.new(sm_off.outputs["Geometry"], sv.inputs["Points"])
-        if "Resolution Mode" in sv.inputs:
-            sv.inputs["Resolution Mode"].default_value = "Size"
-        X.link(voxel * 2, sv, "Voxel Size")
+        volume_voxel_size(sv, voxel * 2)
         X.link(L * 0.35, sv, "Radius")
         X.link(1.0, sv, "Density")
         smat = X.new("GeometryNodeSetMaterial")

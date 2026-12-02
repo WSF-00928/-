@@ -9,6 +9,11 @@ import sys
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+for _st in (sys.stdout, sys.stderr):  # Windows 파이프 기본 인코딩(cp949 등) → UTF-8 (forge.py 가 UTF-8 로 디코드)
+    try:
+        _st.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 import bpy  # noqa: E402
 

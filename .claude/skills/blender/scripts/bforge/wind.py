@@ -4,7 +4,7 @@ force field(천·파티클·연기), 바다 스펙트럼, 비 기울기, 식생 
 물리 근거
 - 동압 q = ½ρU² (ρ=1.225 kg/m³). Blender WIND strength 는 SI 가 아니므로 strength = k·q (k=0.1, 실측 보정)
 - 돌풍: 강도 ±gust·U, 지속시간(gust_period s) 스케일 노이즈 / 풍향 변동 ±turbulence·20°
-- 바다: Ocean 모디파이어 JONSWAP 스펙트럼 + wind_velocity=U + 풍향 정렬, 백파 거품량 ∝ U (Beaufort 3+)
+- 바다: Ocean 모디파이어 JONSWAP 스펙트럼 + wind_velocity=U + 풍향 정렬, 백파 피복률 W=3.84e-6·U^3.41 (Monahan 1980)
 - 비: 빗방울 종단속도 ~9 m/s 낙하 + 수평 풍속 이류 → 기울기 atan(U/9)
 - 식생: 외팔보 처짐 형상 (z/h)²(6−4z/h+(z/h)²)/3, 처짐 ∝ q/stiffness, 고유진동수 f_n 으로 진동
 """
@@ -92,8 +92,9 @@ def apply_ocean(ocean_obj, fetch_km: float | None = None):
     m.choppiness = min(2.0, 0.6 + U / 12)
     m.wave_scale = 1.0
     m.damping = 0.5
-    if m.use_foam:
-        m.foam_coverage = max(0.0, min(1.0, (U - 4.0) / 16.0))   # 백파는 ~4–5 m/s 부터
+    # 백파: 파고 분포 상위 W(Monahan 1980) 구간에 거품 (water.calibrate_whitecaps)
+    from .water import calibrate_whitecaps
+    calibrate_whitecaps(ocean_obj, U)
     return m
 
 
