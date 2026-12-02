@@ -26,7 +26,8 @@ class E:
 
     @property
     def is_vec(self) -> bool:
-        return self.sock.type == "VECTOR"
+        # 색(RGBA)도 3성분 벡터로 취급 — 스칼라로 보면 휘도로 축약되어 회색이 됨
+        return self.sock.type in ("VECTOR", "RGBA")
 
     # -- 산술
     def __add__(self, o): return self.X._bin("ADD", self, o)

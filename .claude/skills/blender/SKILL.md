@@ -20,6 +20,8 @@ description: >-
 
 ## 0. 백엔드 확인 (세션당 1회)
 
+> Windows 호출: `python` 대신 **`py -3`** (단독 `py forge.py` 는 shebang 때문에 MS Store 가짜 python3 를 실행할 수 있음)
+
 ```bash
 python SKILL_DIR/scripts/forge.py doctor
 ```

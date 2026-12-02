@@ -30,7 +30,6 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
     fs.flow_type, fs.flow_behavior, fs.flow_source = kind, "INFLOW", "MESH"
     fs.fuel_amount = fuel
     fs.smoke_color = rgba(smoke_color)[:3]
-    fs.surface_distance = 0.05
     emitter.hide_render = True
 
     bpy.context.view_layer.update()
@@ -46,6 +45,13 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
     ds = fm.domain_settings
     ds.domain_type = "GAS"
     ds.resolution_max = resolution
+    # 방출 두께 ≥ 1.5 복셀: 해상도 32 이하에선 얇은 방출원(원판·평면)이 한 복셀보다 얇아 연기가 생성되지 않음
+    voxel = max(size) / resolution
+    fs.surface_distance = max(0.05, 1.5 * voxel)
+    if hasattr(fs, "use_plane_init"):
+        dims = sorted([mx.x - mn.x, mx.y - mn.y, mx.z - mn.z])
+        fs.use_plane_init = dims[0] < voxel                      # 평면형 방출원은 면 기준 초기화
+    fs.subframes = 1 if resolution <= 48 else 0
     ds.use_adaptive_domain = True
     ds.vorticity = vorticity
     ds.flame_vorticity = vorticity

@@ -1,15 +1,27 @@
-// bforge → Unity 임포트 후처리
-// - *_Collider / *_ColliderConvex 자식: MeshCollider 추가(Convex 옵션), MeshRenderer/MeshFilter 렌더 제거
-// - *_LOD0.._LODn: Unity 가 LODGroup 자동 생성 (FBX 기본 동작) — 여기서는 화면 비율만 조정
-// - 본 'Hips' 가 있으면 Humanoid 리그로 임포트
+// bforge -> Unity import post-processor (Unity 2021.3+)
+// - *_Collider / *_ColliderConvex children: add MeshCollider (convex when suffix Convex), remove renderer
+// - *_LOD0.._LODn: Unity auto-creates LODGroup(s); here we only tune screen-relative heights
+// - files named *_Humanoid.fbx (bforge unity.export adds the suffix when a 'Hips' bone exists) import as Humanoid
+//   (transformPaths is empty on the very first import, so bone-name detection alone cannot work)
+// Applies to assets whose path contains "/Bforge/" or "bforge" (case-insensitive).
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
 public class BforgeImportPostprocessor : AssetPostprocessor
 {
-    static bool IsBforge(string path) =>
-        path.Replace('\\', '/').Contains("/Bforge/") || path.ToLowerInvariant().Contains("bforge");
+    static bool IsBforge(string path)
+    {
+        var p = path.Replace('\\', '/');
+        return p.Contains("/Bforge/") || p.ToLowerInvariant().Contains("bforge");
+    }
+
+    static bool IsHumanoid(string path, ModelImporter importer)
+    {
+        if (System.IO.Path.GetFileNameWithoutExtension(path).EndsWith("_Humanoid")) return true;
+        var paths = importer.transformPaths;   // populated on re-import only
+        return paths != null && paths.Any(p => p == "Hips" || p.EndsWith("/Hips"));
+    }
 
     void OnPreprocessModel()
     {
@@ -19,14 +31,8 @@ public class BforgeImportPostprocessor : AssetPostprocessor
         importer.bakeAxisConversion = true;
         importer.importBlendShapes = true;
         importer.materialImportMode = ModelImporterMaterialImportMode.ImportViaMaterialDescription;
-    }
-
-    void OnPreprocessAnimation()
-    {
-        if (!IsBforge(assetPath)) return;
-        var importer = (ModelImporter)assetImporter;
-        // Hips 본이 있으면 Humanoid (Mecanim 자동 매핑: bforge unity.humanoid_names 규약)
-        if (importer.transformPaths != null && importer.transformPaths.Any(p => p.EndsWith("/Hips") || p == "Hips"))
+        // animationType must be decided in OnPreprocessModel (too late in OnPreprocessAnimation)
+        if (IsHumanoid(assetPath, importer))
             importer.animationType = ModelImporterAnimationType.Human;
     }
 
@@ -37,18 +43,19 @@ public class BforgeImportPostprocessor : AssetPostprocessor
         {
             if (!t.name.Contains("_Collider")) continue;
             var mf = t.GetComponent<MeshFilter>();
-            if (mf == null) continue;
+            if (mf == null || mf.sharedMesh == null) continue;
             var mc = t.gameObject.AddComponent<MeshCollider>();
             mc.sharedMesh = mf.sharedMesh;
             mc.convex = t.name.EndsWith("Convex");
-            Object.DestroyImmediate(t.GetComponent<MeshRenderer>());
-            Object.DestroyImmediate(mf);
+            var mr = t.GetComponent<MeshRenderer>();
+            if (mr != null) Object.DestroyImmediate(mr, true);
+            Object.DestroyImmediate(mf, true);
         }
-        var lod = root.GetComponent<LODGroup>();
-        if (lod != null)
+        // LODGroup sits on the parent of the *_LODn meshes, which is usually a child of the model root
+        float[] screen = { 0.5f, 0.2f, 0.06f, 0.02f };
+        foreach (var lod in root.GetComponentsInChildren<LODGroup>(true))
         {
             var lods = lod.GetLODs();
-            float[] screen = { 0.5f, 0.2f, 0.06f, 0.02f };
             for (int i = 0; i < lods.Length; i++)
                 lods[i].screenRelativeTransitionHeight = screen[Mathf.Min(i, screen.Length - 1)];
             lod.SetLODs(lods);

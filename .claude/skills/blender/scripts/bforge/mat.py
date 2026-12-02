@@ -384,29 +384,71 @@ def leather(name="Leather", color: Color = "#4a2a18"):
     return sh.output(b)
 
 
-def toon(name="Toon", color: Color = "#ff6688", steps=3, shadow: Color | None = None):
-    """셀 셰이딩 (EEVEE 전용: Shader to RGB). Cycles 에선 diffuse 로 보임."""
+def toon(name="Toon", color: Color = "#ff6688", steps=3, shadow: Color | None = None, light_dir=None,
+         rim=0.0, standard_view=True):
+    """셀 셰이딩 — Cycles·EEVEE 공용.
+
+    음영 단계 = 램프(CONSTANT)로 양자화한 램버트 항 N·L.
+    light_dir: 빛이 '향하는' 방향 벡터(월드). None 이면 씬의 첫 SUN 라이트 방향, 없으면 위쪽 비스듬히.
+      (이전 구현의 Shader to RGB 는 EEVEE 전용이라 Cycles 에서 검게/일반 디퓨즈로 렌더되던 문제 수정.
+       또한 알베도가 곱해진 밝기로 단계를 나눠 색마다 경계가 달라지던 문제 수정 — N·L 만 양자화)
+    rim: 가장자리 하이라이트 강도 (0~1)
+    standard_view: 씬 뷰 변환을 Standard 로 (AgX/Filmic 은 채도 높은 발광색을 탈색 → 툰 색이 회색/파스텔로 보임)
+    """
+    from mathutils import Vector
+    from .nodes import NodeExpr
+    if light_dir is None:
+        sun = next((o for o in bpy.context.scene.objects if o.type == "LIGHT" and o.data.type == "SUN"), None)
+        ld = (sun.matrix_world.to_3x3() @ Vector((0, 0, -1))) if sun else Vector((-0.4, 0.5, -0.75))
+    else:
+        ld = Vector(light_dir)
+    to_light = (-ld).normalized()
     sh = Shader(name)
-    diff = sh.node("ShaderNodeBsdfDiffuse", Color=color)
-    s2r = sh.node("ShaderNodeShaderToRGB")
-    sh.link(diff, 0, s2r, 0)
+    X = NodeExpr(sh.tree)
+    geo_n = X.out(X.new("ShaderNodeNewGeometry"), "Normal")
+    ndl = geo_n.dot(tuple(to_light)) * 0.5 + 0.5                 # half-Lambert 0~1
     c = rgba(color)
-    shadow = rgba(shadow) if shadow else (c[0] * .35, c[1] * .35, c[2] * .45, 1)
-    stops = [(i / steps, tuple(shadow[k] + (c[k] - shadow[k]) * i / max(steps - 1, 1) for k in range(3)))
+    sd = rgba(shadow) if shadow else (c[0] * .35, c[1] * .35, c[2] * .45, 1)
+    stops = [(i / steps, tuple(sd[k] + (c[k] - sd[k]) * i / max(steps - 1, 1) for k in range(3)))
              for i in range(steps)]
     r = sh.ramp(stops, "CONSTANT")
-    sh.link(s2r, "Color", r, "Fac")
+    X.link(ndl, r, "Fac")
+    col = X.out(r, "Color")
+    if rim:
+        lw = X.new("ShaderNodeLayerWeight")
+        lw.inputs["Blend"].default_value = 0.5
+        # 실루엣 근처(시선과 거의 수직)만 얇게 — 넓게 잡으면 전체가 탈색됨
+        rim_m = X.smoothstep(0.86, 0.9, X.out(lw, "Facing")) * (ndl * 0.5 + 0.5) * rim
+        col = col + X.vec(1.0, 1.0, 1.0) * rim_m
     em = sh.node("ShaderNodeEmission", Strength=1.0)
-    sh.link(r, "Color", em, "Color")
+    X.link(col, em, "Color")
+    sh.mat["bforge_toon_light"] = tuple(to_light)
+    vs = bpy.context.scene.view_settings
+    if standard_view and vs.view_transform in ("AgX", "Filmic"):
+        vs.view_transform = "Standard"
     return sh.output(em)
 
 
 def outline(obj, thickness=0.01, color: Color = (0, 0, 0)):
-    """잉크 외곽선: 반전 헐(solidify flip) + 백페이스 컬링."""
+    """잉크 외곽선: 반전 헐(solidify flip). Cycles·EEVEE 공용.
+
+    머티리얼 backface culling 은 Cycles 렌더에서 무시되어 헐이 물체 전체를 검게 덮던 문제 수정:
+    셰이더에서 Backfacing 이면 투명, 아니면 잉크색 → 실루엣 뒤쪽 헐만 보임.
+    """
+    from .nodes import NodeExpr
     sh = Shader(f"{obj.name}_Outline")
+    X = NodeExpr(sh.tree)
     em = sh.node("ShaderNodeEmission", Color=color)
-    m = sh.output(em)
+    tr = sh.node("ShaderNodeBsdfTransparent")
+    mix = sh.node("ShaderNodeMixShader")
+    X.link(X.out(X.new("ShaderNodeNewGeometry"), "Backfacing"), mix, "Fac")
+    sh.links.new(em.outputs[0], mix.inputs[1])
+    sh.links.new(tr.outputs[0], mix.inputs[2])
+    m = sh.output(mix)
     m.use_backface_culling = True
+    sh.transparent()
+    if hasattr(m, "use_transparent_shadow"):
+        m.use_transparent_shadow = True
     obj.data.materials.append(m)
     sol = obj.modifiers.new("Outline", "SOLIDIFY")
     sol.thickness, sol.offset = thickness, 1.0

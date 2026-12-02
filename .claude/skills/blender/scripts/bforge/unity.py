@@ -90,27 +90,44 @@ def prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None = "convex", root_nam
         for coll in obj.users_collection:
             coll.objects.link(col)
         col.parent = root
+        # 콜라이더 메쉬는 obj 로컬 좌표 → obj 의 회전/스케일을 그대로 적용해야 LOD 와 정렬됨
+        col.rotation_mode = obj.rotation_mode
+        col.rotation_euler, col.scale = obj.rotation_euler.copy(), obj.scale.copy()
+        if obj.rotation_mode == "QUATERNION":
+            col.rotation_quaternion = obj.rotation_quaternion.copy()
         col.display_type = "WIRE"
         col.hide_render = True
         out["collider"] = col
     return out
 
 
-def export(path: str, objects=None, animation=True, apply_modifiers=True) -> str:
-    """Unity 용 FBX. objects=None 이면 씬 전체."""
+def export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None = None) -> str:
+    """Unity 용 FBX. objects=None 이면 씬 전체.
+    humanoid=True(또는 None 이면 'Hips' 본 자동 감지) → 파일명에 '_Humanoid' 를 붙여 임포터가 첫 임포트부터
+    Humanoid 리그로 설정 (Unity 의 transformPaths 는 첫 임포트 시 비어 있어 본 이름 감지가 불가)."""
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    cand = objects if objects is not None else list(bpy.context.scene.objects)
+    if humanoid is None:
+        humanoid = any(o.type == "ARMATURE" and "Hips" in o.data.bones for o in cand)
+    stem, ext = os.path.splitext(path)
+    if humanoid and not stem.endswith("_Humanoid"):
+        path = f"{stem}_Humanoid{ext}"
+    sel = list(bpy.context.scene.objects)
     if objects is not None:
         sel = []
         for o in objects:
             sel.append(o)
             sel.extend(o.children_recursive)
         select_only(sel)
+    # 'Apply Transform'(bake_space_transform) 은 Blender 가 실험 기능으로 표시 — 아마추어/애니메이션이 있으면
+    # 본 축이 틀어지는 알려진 문제가 있어 정적 메쉬에서만 사용 (리그는 Unity 가 축 변환을 처리)
+    rigged = any(o.type == "ARMATURE" or (o.animation_data and o.animation_data.action) for o in sel)
     with bpy.context.temp_override(**override()):
         bpy.ops.export_scene.fbx(
             filepath=path, use_selection=objects is not None,
             apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
-            axis_forward="-Z", axis_up="Y", bake_space_transform=True,
+            axis_forward="-Z", axis_up="Y", bake_space_transform=not rigged,
             use_mesh_modifiers=apply_modifiers, mesh_smooth_type="FACE", use_tspace=True,
             add_leaf_bones=False, primary_bone_axis="Y", secondary_bone_axis="X",
             bake_anim=animation, bake_anim_use_all_actions=False, bake_anim_use_nla_strips=True,

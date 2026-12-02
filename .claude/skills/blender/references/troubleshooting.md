@@ -37,3 +37,11 @@
 | Windows: setup_windows.ps1 파싱 오류 | PowerShell 5.1 은 BOM 없는 UTF-8 을 ANSI 로 읽음 | 스크립트 ASCII 전용 + BOM + CRLF (수정됨) |
 | Blender 2개 실행 시 애드온 활성화 실패 | 브리지 포트 9877 중복 | 바인드 실패 시 경고 후 계속 (수정됨), Windows 에서 SO_REUSEADDR 미사용 |
 | `forge.py live` 가 스택트레이스로 종료 | Blender/브리지 미실행 | 연결 실패 안내 메시지 (수정됨) |
+| 툰 색이 회색/탈색, 불꽃 그을음 색이 회색 | `NodeExpr` 가 RGBA 소켓을 스칼라로 취급(휘도로 축약) | RGBA 도 벡터로 처리 (수정됨) |
+| 툰이 Cycles 에서 검게/일반 디퓨즈 | Shader to RGB 는 EEVEE 전용 | N·L 직접 양자화(엔진 공용) + 툰 사용 시 Standard 뷰 (수정됨) |
+| 외곽선 헐이 Cycles 에서 물체를 덮음 | 머티리얼 backface culling 은 Cycles 렌더에서 무시 | 셰이더 Backfacing → 투명 (수정됨) |
+| 저해상도(≤32) Mantaflow 에서 연기 없음 | 방출원이 한 복셀보다 얇음 | surface_distance ≥ 1.5 복셀, 평면 방출원 plane init (수정됨) |
+| Unity 콜라이더가 회전/스케일된 메쉬와 어긋남 | 콜라이더에 원본 회전·스케일 미적용 | 동일 변환 적용 (수정됨, 오차 0 확인) |
+| Unity 리그 FBX 본 축 틀어짐 | Apply Transform(실험 기능)이 아마추어/애니에서 깨짐 | 리그·애니 포함 시 자동 비활성 (수정됨) |
+| Unity 첫 임포트 때 Humanoid 아님 | transformPaths 는 재임포트부터 채워짐, animationType 은 PreprocessModel 에서 설정해야 함 | `*_Humanoid.fbx` 파일명 규칙 (export 자동 부여) (수정됨) |
+| Windows: setup 이 "add-on install failed" | 단독 `py forge.py` → shebang → MS Store 가짜 python3 | `py -3` 명시, WindowsApps 스텁 제외 (수정됨) |

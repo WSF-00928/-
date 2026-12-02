@@ -9,12 +9,23 @@ $here  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $forge = Join-Path $here "forge.py"
 $env:PYTHONUTF8 = "1"
 
-$python = $null
-foreach ($cand in @("py", "python", "python3")) {
-    if (Get-Command $cand -ErrorAction SilentlyContinue) { $python = $cand; break }
+# Python: call "py -3" explicitly. A bare "py forge.py" makes the launcher honor the "#!/usr/bin/env python3"
+# shebang, which resolves to the Microsoft Store stub (WindowsApps\python3.exe) on many PCs and fails silently.
+# Fallbacks skip any WindowsApps stub.
+$pyExe = $null; $pyArgs = @()
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    # try/catch: with $ErrorActionPreference=Stop, Windows PowerShell 5.1 turns native stderr into a terminating error
+    try { & py -3 -c "import sys" 2>$null; if ($LASTEXITCODE -eq 0) { $pyExe = "py"; $pyArgs = @("-3") } } catch { }
 }
-if (-not $python) { Write-Error "Python 3.9+ not found. Install from https://www.python.org/downloads/ (check 'Add to PATH')."; exit 1 }
-& $python --version | Out-Host
+if (-not $pyExe) {
+    foreach ($name in @("python", "python3")) {
+        $c = Get-Command $name -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch "WindowsApps" } | Select-Object -First 1
+        if ($c) { $pyExe = $c.Source; break }
+    }
+}
+if (-not $pyExe) { Write-Error "Python 3.9+ not found (Microsoft Store stub ignored). Install from https://www.python.org/downloads/ and tick 'Add to PATH'."; exit 1 }
+function Invoke-Py { & $pyExe @pyArgs @args }
+Invoke-Py --version | Out-Host
 
 if (-not $env:BLENDER_BIN) {
     $roots = @("C:\Program Files\Blender Foundation", "$env:LOCALAPPDATA\Programs\Blender Foundation",
@@ -33,11 +44,11 @@ if (-not $env:BLENDER_BIN) {
 }
 Write-Host "Blender: $env:BLENDER_BIN"
 
-& $python $forge install-addon
+Invoke-Py $forge install-addon
 if ($LASTEXITCODE -ne 0) { Write-Error "add-on install failed"; exit 1 }
-& $python $forge doctor
+Invoke-Py $forge doctor
 if (-not $SkipTest) {
-    & $python $forge run (Join-Path $here "..\tests\selftest.py") -o (Join-Path (Get-Location) "out\selftest") --no-preview
+    Invoke-Py $forge run (Join-Path $here "..\tests\selftest.py") -o (Join-Path (Get-Location) "out\selftest") --no-preview
     if ($LASTEXITCODE -ne 0) { Write-Error "selftest failed - see out\selftest\run.json"; exit 1 }
 }
-Write-Host "Done. Start Blender: the bridge listens on 127.0.0.1:9877. Then: $python $forge live <build.py>"
+Write-Host "Done. Start Blender: the bridge listens on 127.0.0.1:9877. Then: $pyExe $($pyArgs -join ' ') $forge live <build.py>"

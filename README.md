@@ -43,6 +43,8 @@ powershell -ExecutionPolicy Bypass -File .claude\skills\blender\scripts\setup_wi
 ```
 
 ## 빠른 확인
+
+Windows 는 `python` 대신 `py -3` 로 실행.
 ```bash
 python .claude/skills/blender/scripts/forge.py doctor
 python .claude/skills/blender/scripts/forge.py run .claude/skills/blender/examples/stocking_leg.py -o out/stocking --preview 1,36
