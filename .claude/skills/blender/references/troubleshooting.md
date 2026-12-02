@@ -50,4 +50,5 @@
 | Unity "255 폴리곤 초과 → 잘린 헐" | 볼록 헐이 원본 정점을 모두 사용 (구 7808 삼각형) | 최원점 샘플링 후 재-hull, ≤255 (254 확인) |
 | Unity 캐릭터가 −Z 를 보고 루트에 X 90° | Apply Transform 미사용 시 루트에 축 변환 회전, bakeAxisConversion 이 180° 추가 | `rig_mode="baked"`: 복제본에 X −90° 굽기 → FBX 루트 0°·정면 +Z, `_Humanoid` 는 bakeAxisConversion 끔 |
 | Unity 애니 발 미끄러짐/클립 누락 위험 | 키 단순화 0.5, NLA 스트립 모드 | 단순화 0, 활성 액션 1개, 시작/끝 키 강제 |
-| Mantaflow 해상도 ≤32 연기 없음(잔여) | 적응형 도메인이 초기 경계로 방출원을 잘라냄 | 48 이하 적응형 끔 (로컬 실측 필요) |
+| Mantaflow 해상도 ≤32 연기 없음 | 방출원이 도메인 바닥에서 고정 0.1 m → 32 에선 1.6칸(경계벽+장애물 레벨셋 영역 안, 방출이 지워짐), 48 에선 2.4칸 | 방출원↔경계 최소 4칸 자동 확보 (`dom['bforge_fluid']` 에 기록), 실측: `tests/manta_check.py` |
+| 새 오브젝트 bounds 가 원점 기준으로 나옴 | matrix_world 미갱신 | `core.bounds` 가 view_layer.update() 선행 (수정됨) |

@@ -139,7 +139,8 @@ def select_only(objs: Iterable[bpy.types.Object]) -> None:
 
 
 def bounds(obj) -> tuple[Vector, Vector]:
-    """월드 좌표 AABB (min, max)."""
+    """월드 좌표 AABB (min, max). 직전 변경이 반영되도록 view_layer 갱신 후 계산."""
+    bpy.context.view_layer.update()
     pts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
     mn = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
     mx = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))

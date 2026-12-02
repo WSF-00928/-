@@ -35,18 +35,27 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
     bpy.context.view_layer.update()
     mn, mx = bounds(emitter)
     c = (mn + mx) / 2
-    size = Vector((max(mx.x - mn.x, .5) * domain_pad[0], max(mx.y - mn.y, .5) * domain_pad[1],
-                   max(mx.z - mn.z, .5) * domain_pad[2]))
+    ext = mx - mn
+    size = Vector((max(ext.x, .5) * domain_pad[0], max(ext.y, .5) * domain_pad[1], max(ext.z, .5) * domain_pad[2]))
+    # 방출원 ↔ 도메인 경계 최소 4칸: Mantaflow 경계벽(1칸)+장애물 레벨셋 확장 영역 안의 방출은 0 으로 지워짐.
+    # 기존 고정 0.1m 바닥 여유는 해상도 32(칸 0.0625m)에서 1.6칸 → 연기 0, 48(0.042m)에선 2.4칸 → 정상 (실측 경계와 일치)
+    for _ in range(2):
+        voxel = max(size) / resolution
+        margin = 4.0 * voxel
+        size.x = max(size.x, ext.x + 2 * margin)
+        size.y = max(size.y, ext.y + 2 * margin)
+        size.z = max(size.z, ext.z + margin + 2 * voxel)
+    voxel = max(size) / resolution
+    below = max(0.1, 4.0 * voxel)
     from .geo import cube
     dom = cube(f"{emitter.name}_Domain", size=tuple(size),
-               loc=(c.x, c.y, mn.z + size.z / 2 - 0.1))
+               loc=(c.x, c.y, mn.z - below + size.z / 2))
     fm = dom.modifiers.new("FluidDomain", "FLUID")
     fm.fluid_type = "DOMAIN"
     ds = fm.domain_settings
     ds.domain_type = "GAS"
     ds.resolution_max = resolution
-    # 방출 두께 ≥ 1.5 복셀: 해상도 32 이하에선 얇은 방출원(원판·평면)이 한 복셀보다 얇아 연기가 생성되지 않음
-    voxel = max(size) / resolution
+    # 방출 두께 ≥ 1.5 복셀 (얇은 원판·평면 방출원 보정)
     fs.surface_distance = max(0.05, 1.5 * voxel)
     if hasattr(fs, "use_plane_init"):
         dims = sorted([mx.x - mn.x, mx.y - mn.y, mx.z - mn.z])
@@ -54,6 +63,8 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
     fs.subframes = 1 if resolution <= 48 else 0
     # 적응형 도메인은 저해상도에서 초기(연기 없는) 경계가 방출원을 잘라 연기가 시작되지 않음 → 48 이하에선 끔
     ds.use_adaptive_domain = resolution > 48
+    dom["bforge_fluid"] = {"voxel_m": round(voxel, 4), "emitter_floor_cells": round(below / voxel, 2),
+                           "resolution": resolution}
     ds.vorticity = vorticity
     ds.flame_vorticity = vorticity
     ds.burning_rate = 0.75
