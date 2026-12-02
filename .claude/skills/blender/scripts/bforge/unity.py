@@ -145,9 +145,12 @@ def _deep_copy(objs):
     for o, c in m.items():
         if o.parent in m:
             c.parent = m[o.parent]
-        for md in c.modifiers:
-            if getattr(md, "object", None) in m:
-                md.object = m[md.object]
+        for md in c.modifiers:     # Armature.object, Shrinkwrap.target, Mirror.mirror_object 등 모든 오브젝트 참조
+            for attr in ("object", "target", "auxiliary_target", "mirror_object", "offset_object", "origin",
+                         "start_cap", "end_cap", "texture_coords_object"):
+                ref = getattr(md, attr, None)
+                if ref in m:
+                    setattr(md, attr, m[ref])
         cons = list(c.constraints)
         if c.type == "ARMATURE":
             for pb in c.pose.bones:

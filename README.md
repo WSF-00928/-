@@ -86,5 +86,7 @@ unity.install_editor_script("<UnityProject>")                  # 임포트 시 M
 | ![](docs/previews/wildfire_closeup.png) | ![](docs/previews/run_skinning.png) |
 | 켈빈 항적 높이맵 (19.47° 가이드선) | 수영장 보트 항적 + 파문 |
 | ![](docs/previews/kelvin_wake_heightmap.png) | ![](docs/previews/water_ripples_kelvin.png) |
+| 제작: 바람 부는 길가 보행 → 무릎 타이츠 찢어짐 (`blender/windy_street_walk.py`) | |
+| ![](docs/previews/windy_street_walk.png) | |
 | 강풍 (보퍼트 7: 나무·깃발·바다) | 생체역학 걷기 1.4 m/s · 달리기 3.5 m/s |
 | ![](docs/previews/wind_storm.png) | ![](docs/previews/gait_walk_run.png) |

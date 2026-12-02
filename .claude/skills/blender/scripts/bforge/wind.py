@@ -113,7 +113,8 @@ def apply_particles(psys, fall_speed: float | None = None):
     return psys
 
 
-def sway(obj, stiffness=1.0, natural_hz=0.8, damping=0.15, height: float | None = None, seed=0):
+def sway(obj, stiffness=1.0, natural_hz=0.8, damping=0.15, height: float | None = None, seed=0,
+         anchor: str = "bottom"):
     """식생/깃대/전선 흔들림 (GN). stiffness 클수록 덜 휨 (풀 0.2, 관목 1, 나무 3~6, 기둥 20).
 
     처짐 δ(z) = (q/stiffness)·0.01 · shape(z/h) · (1 + gust·noise(t)) + 고유진동 성분
@@ -127,7 +128,7 @@ def sway(obj, stiffness=1.0, natural_hz=0.8, damping=0.15, height: float | None 
     bpy.context.view_layer.update()
     zs = [v.co.z for v in obj.data.vertices] if obj.type == "MESH" else [0, 1]
     h = height or max(1e-3, max(zs) - min(zs))
-    z0 = min(zs)
+    z0 = min(zs) if anchor == "bottom" else max(zs)   # anchor='top': 머리카락·리본·현수막처럼 위가 고정
     q = 0.5 * RHO_AIR * w["speed"] ** 2
     base = q / max(stiffness, 1e-3) * 0.01
     d_local = obj.matrix_world.to_3x3().inverted() @ Vector(w["dir"])
@@ -138,7 +139,7 @@ def sway(obj, stiffness=1.0, natural_hz=0.8, damping=0.15, height: float | None 
     X = NodeExpr(g.tree)
     pos = X.out(X.new("GeometryNodeInputPosition"), "Position")
     t = _seconds(X)
-    u = ((pos.z - z0) / h).clamp(0.0, 1.5)
+    u = (((pos.z - z0) if anchor == "bottom" else (pos.z - z0) * -1.0) / h).clamp(0.0, 1.5)
     shape = u * u * (6.0 - u * 4.0 + u * u) / 3.0
     n1, _ = X.noise(X.vec(t * (1.0 / max(w["gust_period"], 0.1)), seed * 3.1, 0.0), scale=1.0, detail=2.0)
     gust = 1.0 + (n1 - 0.5) * (2.0 * w["gust"] * 2)

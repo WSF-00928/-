@@ -144,7 +144,18 @@ def tube_along(name: str, points: Sequence[Vec3], radii: Sequence[float] | float
         last = (len(pts) - 1) * segments
         faces.append([last + i for i in range(segments)])
     kw.setdefault("smooth", True)
-    return mesh(name, verts, faces, **kw)
+    obj = mesh(name, verts, faces, **kw)
+    # 경로 좌표 속성: 호 길이 s, 둘레각 θ, 반경 r (garment.rest_tube 가 정확한 착용 전 형상 계산에 사용)
+    cum = [0.0]
+    for k in range(1, len(pts)):
+        cum.append(cum[-1] + (pts[k] - pts[k - 1]).length)
+    me = obj.data
+    for nm, vals in (("tube_s", [cum[k] for k in range(len(pts)) for _ in range(segments)]),
+                     ("tube_theta", [2 * math.pi * i / segments for _ in range(len(pts)) for i in range(segments)]),
+                     ("tube_r", [rs[k] for k in range(len(pts)) for _ in range(segments)])):
+        a = me.attributes.new(nm, "FLOAT", "POINT")
+        a.data.foreach_set("value", vals)
+    return obj
 
 
 def curve(name: str, points: Sequence[Vec3], bevel=0.0, resolution=12, cyclic=False,

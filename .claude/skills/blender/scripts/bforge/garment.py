@@ -37,7 +37,55 @@ def set_rest(obj, rest_fn) -> None:
     attr.data.foreach_set("vector", [c for v in me.vertices for c in rest_fn(v.co.copy())])
 
 
-def rest_tube(obj, ratio_bottom=0.65, ratio_top=0.55, length_ratio=0.85, axis="Z", bins=48) -> None:
+def rest_tube(obj, ratio_bottom=0.65, ratio_top=0.55, length_ratio=0.85, axis="Z", bins=48):
+    """튜브형 의상(스타킹/타이츠/소매)의 착용 전 형태 — 경로를 따라 곧게 편 원통.
+
+    실제 스타킹은 다리보다 훨씬 가늘고 테이퍼가 완만하게 짜여 있어
+    허벅지(굵은 곳)가 발목보다 더 많이 늘어난다 → 허벅지가 더 비쳐 보이는 현상 재현.
+    ratio_*: (착용 전 둘레 / 현재 메쉬 둘레) — 발목 0.6~0.7, 허벅지 0.5~0.6
+    length_ratio: 길이 방향 착용 전 비율 (올려 신으며 늘어나는 양)
+
+    geo.tube_along 으로 만든 메쉬는 정점별 경로 길이 'tube_s'·둘레각 'tube_theta' 속성이 있어
+    (s, θ) → (r_rest(s)·cosθ, r_rest(s)·sinθ, s·length_ratio) 로 정확히 펼친다 (굽은 무릎에서도 링이 섞이지 않음).
+    속성이 없는 일반 메쉬는 높이 구간 근사(_rest_tube_bins)를 사용.
+    """
+    me = obj.data
+    if "tube_s" not in me.attributes or "tube_theta" not in me.attributes:
+        return _rest_tube_bins(obj, ratio_bottom, ratio_top, length_ratio, axis, bins)
+    S = [d.value for d in me.attributes["tube_s"].data]
+    TH = [d.value for d in me.attributes["tube_theta"].data]
+    R = [d.value for d in me.attributes["tube_r"].data] if "tube_r" in me.attributes else None
+    total = max(max(S), 1e-6)
+    n = len(S)
+    order = sorted(range(n), key=S.__getitem__)
+    m = max(1, n // 8)
+    if R is not None:
+        r_first = sum(R[k] for k in order[:m]) / m
+        r_last = sum(R[k] for k in order[-m:]) / m
+    else:
+        r_first = r_last = 0.05
+    zs0 = [v.co.z for v in me.vertices]
+    if sum(zs0[k] for k in order[:m]) > sum(zs0[k] for k in order[-m:]):   # 경로 시작이 위(엉덩이)
+        r_bot, r_top = r_last, r_first
+    else:
+        r_bot, r_top = r_first, r_last
+    # rest +z 는 항상 '월드 위쪽' (wale/올 나감 방향 규약). 경로가 위→아래로 만들어졌으면 뒤집음
+    zs = [v.co.z for v in me.vertices]
+    k_lo, k_hi = order[:m], order[-m:]
+    downward = sum(zs[k] for k in k_lo) / m > sum(zs[k] for k in k_hi) / m
+    out = []
+    for s_, th in zip(S, TH):
+        if downward:
+            s_ = total - s_
+            th = -th                                   # 뒤집을 때 거울상 방지 (회전 방향 유지)
+        u = s_ / total
+        r_rest = (r_bot * ratio_bottom) * (1 - u) + (r_top * ratio_top) * u
+        out += [math.cos(th) * r_rest, math.sin(th) * r_rest, s_ * length_ratio]
+    attr = me.attributes.get("rest_pos") or me.attributes.new("rest_pos", "FLOAT_VECTOR", "POINT")
+    attr.data.foreach_set("vector", out)
+
+
+def _rest_tube_bins(obj, ratio_bottom=0.65, ratio_top=0.55, length_ratio=0.85, axis="Z", bins=48) -> None:
     """튜브형 의상(스타킹/타이츠/소매)의 착용 전 형태.
 
     실제 스타킹은 다리보다 훨씬 가늘고 테이퍼가 완만하게 짜여 있어
@@ -228,6 +276,11 @@ def tear(obj, at: Sequence[float], frame: int, radius=0.02, recoil_tau=0.12, asp
         cur = dg.outputs["Geometry"]
     g.tree.links.new(cur, g.output.inputs["Geometry"])
     m = g.attach(obj)
+    if delete:  # 찢어지는 동안 프레임마다 정점 수가 바뀜 → Cycles 모션블러가 이 오브젝트를 깨뜨림(통째로 사라짐)
+        if hasattr(obj, "cycles") and hasattr(obj.cycles, "use_motion_blur"):
+            obj.cycles.use_motion_blur = False
+        elif hasattr(obj, "use_motion_blur"):
+            obj.use_motion_blur = False
     obj[f"bforge_{m.name}"] = {"frame": frame, "radius": radius, "run_length": run_length}
     return m
 
