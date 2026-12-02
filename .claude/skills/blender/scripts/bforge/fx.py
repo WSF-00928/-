@@ -52,7 +52,8 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
         dims = sorted([mx.x - mn.x, mx.y - mn.y, mx.z - mn.z])
         fs.use_plane_init = dims[0] < voxel                      # 평면형 방출원은 면 기준 초기화
     fs.subframes = 1 if resolution <= 48 else 0
-    ds.use_adaptive_domain = True
+    # 적응형 도메인은 저해상도에서 초기(연기 없는) 경계가 방출원을 잘라 연기가 시작되지 않음 → 48 이하에선 끔
+    ds.use_adaptive_domain = resolution > 48
     ds.vorticity = vorticity
     ds.flame_vorticity = vorticity
     ds.burning_rate = 0.75

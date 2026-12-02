@@ -139,9 +139,12 @@ def override(obj=None, objects=None):
     if obj is not None:
         ctx["active_object"] = obj
         ctx["object"] = obj
-    sel = objects if objects is not None else ([obj] if obj is not None else [])
-    ctx["selected_objects"] = sel
-    ctx["selected_editable_objects"] = sel
+    # 선택 목록은 명시했을 때만 덮어씀 — 빈 목록 강제는 select_only() 로 고른 선택을 지워
+    # use_selection 익스포트가 아무것도 쓰지 않는 버그였음
+    if objects is not None or obj is not None:
+        sel = objects if objects is not None else [obj]
+        ctx["selected_objects"] = sel
+        ctx["selected_editable_objects"] = sel
     return ctx
 
 

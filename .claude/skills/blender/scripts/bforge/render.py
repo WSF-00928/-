@@ -166,13 +166,35 @@ def export(path: str, selection: list | None = None, apply_modifiers=True, anima
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     use_sel = selection is not None
+    sel = None
     if use_sel:
-        select_only(selection)
-    with bpy.context.temp_override(**override()):
+        sel = []
+        for o in selection:
+            sel.append(o)
+            sel.extend(o.children_recursive)
+        select_only(sel)
+    with bpy.context.temp_override(**override(objects=sel)):
         if ext in (".glb", ".gltf"):
-            bpy.ops.export_scene.gltf(filepath=path, use_selection=use_sel, export_apply=apply_modifiers,
-                                      export_animations=animation,
-                                      export_format="GLB" if ext == ".glb" else "GLTF_SEPARATE")
+            # glTF 의 use_selection 은 창 없는(백그라운드) 실행에서 선택을 읽지 못해 빈 파일이 됨
+            # → 대상만 담은 임시 컬렉션을 활성 컬렉션으로 지정해 use_active_collection 으로 내보냄
+            fmt = "GLB" if ext == ".glb" else "GLTF_SEPARATE"
+            if use_sel:
+                vl = bpy.context.view_layer
+                tmp = bpy.data.collections.new("_bforge_export")
+                bpy.context.scene.collection.children.link(tmp)
+                for o in sel:
+                    tmp.objects.link(o)
+                prev = vl.active_layer_collection
+                vl.active_layer_collection = vl.layer_collection.children[tmp.name]
+                try:
+                    bpy.ops.export_scene.gltf(filepath=path, use_active_collection=True, export_apply=apply_modifiers,
+                                              export_animations=animation, export_format=fmt)
+                finally:
+                    vl.active_layer_collection = prev
+                    bpy.data.collections.remove(tmp)
+            else:
+                bpy.ops.export_scene.gltf(filepath=path, export_apply=apply_modifiers,
+                                          export_animations=animation, export_format=fmt)
         elif ext == ".fbx":
             bpy.ops.export_scene.fbx(filepath=path, use_selection=use_sel, apply_unit_scale=True,
                                      use_mesh_modifiers=apply_modifiers, bake_anim=animation,

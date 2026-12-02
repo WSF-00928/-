@@ -46,11 +46,41 @@ def _copy(obj, name):
     return c
 
 
-def prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None = "convex", root_name: str | None = None):
+def _limit_hull(bm, max_tris=255):
+    """볼록 헐 삼각형 수를 Unity 한도(255) 이하로: 최원점 샘플링(극점 보존)으로 정점을 줄여 다시 hull.
+    삼각 볼록다면체는 F = 2V − 4 → V ≤ (max_tris + 4) / 2."""
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    if len(bm.faces) <= max_tris:
+        return
+    pts = [v.co.copy() for v in bm.verts]
+    n_keep = (max_tris + 4) // 2
+    # 최원점 샘플링: 축 극점 6개로 시작 → 남은 점 중 선택 집합과 가장 먼 점을 반복 추가
+    chosen = []
+    for axis in range(3):
+        chosen.append(min(range(len(pts)), key=lambda i: pts[i][axis]))
+        chosen.append(max(range(len(pts)), key=lambda i: pts[i][axis]))
+    chosen = list(dict.fromkeys(chosen))
+    dmin = [min((p - pts[c]).length_squared for c in chosen) for p in pts]
+    while len(chosen) < n_keep:
+        i = max(range(len(pts)), key=dmin.__getitem__)
+        chosen.append(i)
+        pi = pts[i]
+        dmin = [min(dv, (p - pi).length_squared) for dv, p in zip(dmin, pts)]
+    bm.clear()
+    for i in chosen:
+        bm.verts.new(pts[i])
+    res = bmesh.ops.convex_hull(bm, input=list(bm.verts))
+    bmesh.ops.delete(bm, geom=res["geom_interior"] + res["geom_unused"], context="VERTS")
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+
+
+def prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None = "convex", root_name: str | None = None,
+            max_tris: int = 255):
     """obj → Root(Empty){ name_LOD0, name_LOD1, ..., name_Collider }.
 
     lods     : 각 LOD 의 삼각형 비율 (Decimate COLLAPSE, LOD0 은 원본)
     collider : 'convex' | 'box' | 'mesh' | None
+    max_tris : convex 콜라이더 삼각형 상한 (Unity PhysX 한도 255)
     """
     from .geo import empty
     base = root_name or obj.name
@@ -75,6 +105,7 @@ def prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None = "convex", root_nam
         if collider == "convex":
             res = bmesh.ops.convex_hull(bm, input=bm.verts)
             bmesh.ops.delete(bm, geom=res["geom_interior"] + res["geom_unused"], context="VERTS")
+            _limit_hull(bm, max_tris)
         elif collider == "box":
             xs, ys, zs = zip(*[v.co[:] for v in bm.verts])
             bm.clear()
@@ -101,10 +132,47 @@ def prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None = "convex", root_nam
     return out
 
 
-def export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None = None) -> str:
+def _deep_copy(objs):
+    """오브젝트+데이터 복제 후 부모·모디파이어·제약(IK/pole 포함) 참조를 복제본으로 재연결."""
+    m = {}
+    for o in objs:
+        c = o.copy()
+        if o.data is not None:
+            c.data = o.data.copy()
+        for coll in o.users_collection:
+            coll.objects.link(c)
+        m[o] = c
+    for o, c in m.items():
+        if o.parent in m:
+            c.parent = m[o.parent]
+        for md in c.modifiers:
+            if getattr(md, "object", None) in m:
+                md.object = m[md.object]
+        cons = list(c.constraints)
+        if c.type == "ARMATURE":
+            for pb in c.pose.bones:
+                cons.extend(pb.constraints)
+        for cn in cons:
+            for attr in ("target", "pole_target"):
+                if getattr(cn, attr, None) in m:
+                    setattr(cn, attr, m[getattr(cn, attr)])
+    return [m[o] for o in objs]
+
+
+def export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None = None,
+           rig_mode: str = "baked") -> str:
     """Unity 용 FBX. objects=None 이면 씬 전체.
+
     humanoid=True(또는 None 이면 'Hips' 본 자동 감지) → 파일명에 '_Humanoid' 를 붙여 임포터가 첫 임포트부터
-    Humanoid 리그로 설정 (Unity 의 transformPaths 는 첫 임포트 시 비어 있어 본 이름 감지가 불가)."""
+    Humanoid 리그로 설정 (Unity 의 transformPaths 는 첫 임포트 시 비어 있어 본 이름 감지가 불가).
+
+    rig_mode (아마추어/애니메이션 포함 시)
+      'baked'  : 복제본에서 X −90° 회전을 데이터에 굽고 오브젝트는 +90° → 익스포터 축 변환과 상쇄되어
+                 FBX 루트 회전 0, 데이터는 Y-up·정면 +Z. (Unity 측 bakeAxisConversion 은 끔 — 임포터가 처리)
+      'classic': 이전 방식 (루트에 X 90° 가 남고, bakeAxisConversion 시 정면이 −Z 로 뒤집히는 것이 실측됨)
+    정적 메쉬는 bake_space_transform(Apply Transform) 사용 — 실측 정상.
+    애니메이션: NLA 대신 활성 액션 1개, 키 단순화 0 (단순화는 접지 발 미끄러짐을 유발).
+    """
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     cand = objects if objects is not None else list(bpy.context.scene.objects)
@@ -113,27 +181,60 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
     stem, ext = os.path.splitext(path)
     if humanoid and not stem.endswith("_Humanoid"):
         path = f"{stem}_Humanoid{ext}"
-    sel = list(bpy.context.scene.objects)
     if objects is not None:
         sel = []
         for o in objects:
-            sel.append(o)
-            sel.extend(o.children_recursive)
-        select_only(sel)
-    # 'Apply Transform'(bake_space_transform) 은 Blender 가 실험 기능으로 표시 — 아마추어/애니메이션이 있으면
-    # 본 축이 틀어지는 알려진 문제가 있어 정적 메쉬에서만 사용 (리그는 Unity 가 축 변환을 처리)
+            for x in [o, *o.children_recursive]:
+                if x not in sel:
+                    sel.append(x)
+    else:
+        sel = [o for o in bpy.context.scene.objects if o.type in ("MESH", "ARMATURE", "EMPTY")]
     rigged = any(o.type == "ARMATURE" or (o.animation_data and o.animation_data.action) for o in sel)
-    with bpy.context.temp_override(**override()):
-        bpy.ops.export_scene.fbx(
-            filepath=path, use_selection=objects is not None,
-            apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
-            axis_forward="-Z", axis_up="Y", bake_space_transform=not rigged,
-            use_mesh_modifiers=apply_modifiers, mesh_smooth_type="FACE", use_tspace=True,
-            add_leaf_bones=False, primary_bone_axis="Y", secondary_bone_axis="X",
-            bake_anim=animation, bake_anim_use_all_actions=False, bake_anim_use_nla_strips=True,
-            bake_anim_simplify_factor=0.5, path_mode="COPY", embed_textures=True,
-            object_types={"MESH", "ARMATURE", "EMPTY"},
-        )
+    kw = dict(filepath=path, use_selection=True, apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
+              axis_forward="-Z", axis_up="Y", use_mesh_modifiers=apply_modifiers, mesh_smooth_type="FACE",
+              use_tspace=True, add_leaf_bones=False, primary_bone_axis="Y", secondary_bone_axis="X",
+              bake_anim=animation, bake_anim_use_all_actions=False, bake_anim_use_nla_strips=False,
+              bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.0,
+              path_mode="COPY", embed_textures=True, object_types={"MESH", "ARMATURE", "EMPTY"})
+    if not rigged:
+        select_only(sel)
+        with bpy.context.temp_override(**override(objects=sel)):
+            bpy.ops.export_scene.fbx(bake_space_transform=True, **kw)
+        return path
+    if rig_mode == "classic":
+        select_only(sel)
+        with bpy.context.temp_override(**override(objects=sel)):
+            bpy.ops.export_scene.fbx(bake_space_transform=False, **kw)
+        return path
+    # --- baked: 복제본에 Unity 공간 회전을 굽고 내보낸 뒤 삭제 (원본 씬 불변)
+    renamed = {}
+    for o in sel:                                   # 복제본이 원래 이름(=FBX 노드명)을 갖도록 원본 이름을 잠시 변경
+        renamed[o] = o.name
+        o.name = o.name + "__bfsrc"
+    dups = _deep_copy(sel)
+    try:
+        for d, o in zip(dups, sel):
+            d.name = renamed[o]
+        tops = [d for d in dups if d.parent not in dups]
+        import math
+        for t in tops:
+            t.rotation_mode = "XYZ"
+            t.rotation_euler.x -= math.radians(90)
+        select_only(dups)
+        with bpy.context.temp_override(**override(dups[0], dups)):
+            kw_apply = {"isolate_users": True} if "isolate_users" in \
+                bpy.ops.object.transform_apply.get_rna_type().properties else {}
+            bpy.ops.object.transform_apply(location=False, rotation=True, scale=False, **kw_apply)
+        for t in tops:
+            t.rotation_euler.x += math.radians(90)
+        bpy.context.view_layer.update()
+        select_only(dups)
+        with bpy.context.temp_override(**override(objects=dups)):
+            bpy.ops.export_scene.fbx(bake_space_transform=False, **kw)
+    finally:
+        bpy.data.batch_remove([d for d in dups if d.name in bpy.data.objects])
+        for o, n in renamed.items():
+            o.name = n
     return path
 
 

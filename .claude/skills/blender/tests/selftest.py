@@ -135,7 +135,22 @@ t("motion.verify", lambda: motion.verify_feet(ga, 1, 30))
 t("motion.idle", lambda: motion.idle(rig.biped("IdleRig", loc=(62, 0, 0)), 1, 30))
 t("motion.jump", lambda: motion.jump(rig.biped("JumpRig", loc=(64, 0, 0)), 0.4))
 t("motion.inplace", lambda: motion.gait(rig.biped("LoopRig", loc=(66, 0, 0)), 3.0, in_place=True))
-t("unity.prepare", lambda: unity.prepare(geo.sphere("uni", loc=(70, 0, 0)), collider="convex"))
+def _uprep():
+    r = unity.prepare(geo.sphere("uni", loc=(70, 0, 0)), collider="convex")
+    assert sum(len(p.vertices) - 2 for p in r["collider"].data.polygons) <= 255
+t("unity.prepare", _uprep)
+
+def _sel_export():  # 선택 익스포트가 대상+자식만 담는지 (빈 파일 버그 회귀 방지)
+    a = geo.cube("selA", loc=(80, 0, 0)); ch = geo.cube("selA_ch", loc=(80, 2, 0)); ch.parent = a
+    for ext in (".glb", ".fbx"):
+        p = os.path.join(bpy.app.tempdir or "/tmp", "bf_sel" + ext)
+        render.export(p, [a])
+        before = set(bpy.data.objects.keys())
+        (bpy.ops.import_scene.gltf if ext == ".glb" else bpy.ops.import_scene.fbx)(filepath=p)
+        new = [o for o in bpy.data.objects if o.name not in before]
+        assert len(new) == 2, (ext, [o.name for o in new])
+        bpy.data.batch_remove(new)
+t("export.selection", _sel_export)
 t("unity.humanoid", lambda: unity.humanoid_names(rig.biped("UniRig", loc=(72, 0, 0))))
 t("unity.export", lambda: unity.export(os.path.join(bpy.app.tempdir or "/tmp", "bforge_selftest.fbx"),
                                         [o for o in bpy.data.objects if o.name.startswith("uni")]))

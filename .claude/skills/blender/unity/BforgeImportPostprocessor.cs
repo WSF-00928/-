@@ -28,7 +28,9 @@ public class BforgeImportPostprocessor : AssetPostprocessor
         if (!IsBforge(assetPath)) return;
         var importer = (ModelImporter)assetImporter;
         importer.globalScale = 1f;
-        importer.bakeAxisConversion = true;
+        // Humanoid (bforge rig_mode='baked'): data is already Y-up / +Z forward with identity root,
+        // so axis conversion must NOT be baked again (it rotated characters 180 deg to face -Z).
+        importer.bakeAxisConversion = !System.IO.Path.GetFileNameWithoutExtension(assetPath).EndsWith("_Humanoid");
         importer.importBlendShapes = true;
         importer.materialImportMode = ModelImporterMaterialImportMode.ImportViaMaterialDescription;
         // animationType must be decided in OnPreprocessModel (too late in OnPreprocessAnimation)

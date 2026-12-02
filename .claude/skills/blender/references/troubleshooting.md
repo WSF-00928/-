@@ -45,3 +45,9 @@
 | Unity 리그 FBX 본 축 틀어짐 | Apply Transform(실험 기능)이 아마추어/애니에서 깨짐 | 리그·애니 포함 시 자동 비활성 (수정됨) |
 | Unity 첫 임포트 때 Humanoid 아님 | transformPaths 는 재임포트부터 채워짐, animationType 은 PreprocessModel 에서 설정해야 함 | `*_Humanoid.fbx` 파일명 규칙 (export 자동 부여) (수정됨) |
 | Windows: setup 이 "add-on install failed" | 단독 `py forge.py` → shebang → MS Store 가짜 python3 | `py -3` 명시, WindowsApps 스텁 제외 (수정됨) |
+| 선택 익스포트가 빈 파일(FBX 0개) | `compat.override()` 가 인자 없이도 `selected_objects=[]` 를 강제 | 명시할 때만 선택 덮어쓰기 + 대상 전달 (수정됨, 회귀 테스트 추가) |
+| glTF 선택 익스포트가 빈 파일 | glTF `use_selection` 은 창 없는 실행에서 선택을 못 읽음 | 임시 컬렉션 + `use_active_collection` (수정됨) |
+| Unity "255 폴리곤 초과 → 잘린 헐" | 볼록 헐이 원본 정점을 모두 사용 (구 7808 삼각형) | 최원점 샘플링 후 재-hull, ≤255 (254 확인) |
+| Unity 캐릭터가 −Z 를 보고 루트에 X 90° | Apply Transform 미사용 시 루트에 축 변환 회전, bakeAxisConversion 이 180° 추가 | `rig_mode="baked"`: 복제본에 X −90° 굽기 → FBX 루트 0°·정면 +Z, `_Humanoid` 는 bakeAxisConversion 끔 |
+| Unity 애니 발 미끄러짐/클립 누락 위험 | 키 단순화 0.5, NLA 스트립 모드 | 단순화 0, 활성 액션 1개, 시작/끝 키 강제 |
+| Mantaflow 해상도 ≤32 연기 없음(잔여) | 적응형 도메인이 초기 경계로 방출원을 잘라냄 | 48 이하 적응형 끔 (로컬 실측 필요) |
