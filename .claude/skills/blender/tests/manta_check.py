@@ -7,7 +7,7 @@ import os
 import bpy
 
 out = {}
-for res in (16, 24, 32, 48, 64):
+for res in (16, 24, 32, 40, 48, 64):
     reset(frames=(1, 24))
     src = geo.cylinder("Src", 0.2, 0.05)
     cache = os.path.join(bpy.app.tempdir or "/tmp", f"bforge_manta_{res}")

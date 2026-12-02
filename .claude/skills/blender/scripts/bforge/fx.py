@@ -39,14 +39,16 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
     size = Vector((max(ext.x, .5) * domain_pad[0], max(ext.y, .5) * domain_pad[1], max(ext.z, .5) * domain_pad[2]))
     # 방출원 ↔ 도메인 경계 최소 4칸: Mantaflow 경계벽(1칸)+장애물 레벨셋 확장 영역 안의 방출은 0 으로 지워짐.
     # 기존 고정 0.1m 바닥 여유는 해상도 32(칸 0.0625m)에서 1.6칸 → 연기 0, 48(0.042m)에선 2.4칸 → 정상 (실측 경계와 일치)
-    for _ in range(2):
+    for _ in range(3):
         voxel = max(size) / resolution
         margin = 4.0 * voxel
-        size.x = max(size.x, ext.x + 2 * margin)
-        size.y = max(size.y, ext.y + 2 * margin)
-        size.z = max(size.z, ext.z + margin + 2 * voxel)
+        grow = max(0.0, 2.5 * voxel - min(ext.x, ext.y, ext.z))   # FlowThicken 으로 늘어날 두께
+        size.x = max(size.x, ext.x + grow + 2 * margin)
+        size.y = max(size.y, ext.y + grow + 2 * margin)
+        size.z = max(size.z, ext.z + grow + margin + 2 * voxel)
     voxel = max(size) / resolution
-    below = max(0.1, 4.0 * voxel)
+    extra = max(0.0, 2.5 * voxel - min(ext.x, ext.y, ext.z))     # 아래 FlowThicken 이 위아래로 extra/2 씩 키움
+    below = max(0.1, 4.0 * voxel) + extra / 2
     from .geo import cube
     dom = cube(f"{emitter.name}_Domain", size=tuple(size),
                loc=(c.x, c.y, mn.z - below + size.z / 2))
@@ -55,15 +57,24 @@ def fire_smoke(emitter, kind="FIRE", resolution=64, domain_pad=(2.0, 2.0, 4.0), 
     ds = fm.domain_settings
     ds.domain_type = "GAS"
     ds.resolution_max = resolution
-    # 방출 두께 ≥ 1.5 복셀 (얇은 원판·평면 방출원 보정)
+    # 얇은 방출원 보정: 두께 < 1칸이면 메쉬 내/외부 판정이 해상도에 따라 불안정 (실측: 0.8칸@32 실패,
+    # 0.4·0.6칸@16·24 는 평면 초기화로 우연히 성공, 1.2칸 이상@48·64 는 항상 성공)
+    # → 렌더에 안 보이는 방출원 자체를 Solidify 로 최소 2.5칸 두께로 만들고 평면 초기화는 쓰지 않음
+    t_min = min(ext.x, ext.y, ext.z)
+    if t_min < 2.5 * voxel:
+        sol = emitter.modifiers.new("FlowThicken", "SOLIDIFY")
+        sol.thickness, sol.offset = 2.5 * voxel - t_min, 0.0
+        sol.use_even_offset = True
+        idx = list(emitter.modifiers).index(flow)
+        emitter.modifiers.move(len(emitter.modifiers) - 1, idx)    # 유체 모디파이어보다 앞
     fs.surface_distance = max(0.05, 1.5 * voxel)
     if hasattr(fs, "use_plane_init"):
-        dims = sorted([mx.x - mn.x, mx.y - mn.y, mx.z - mn.z])
-        fs.use_plane_init = dims[0] < voxel                      # 평면형 방출원은 면 기준 초기화
+        fs.use_plane_init = False
     fs.subframes = 1 if resolution <= 48 else 0
     # 적응형 도메인은 저해상도에서 초기(연기 없는) 경계가 방출원을 잘라 연기가 시작되지 않음 → 48 이하에선 끔
     ds.use_adaptive_domain = resolution > 48
-    dom["bforge_fluid"] = {"voxel_m": round(voxel, 4), "emitter_floor_cells": round(below / voxel, 2),
+    dom["bforge_fluid"] = {"voxel_m": round(voxel, 4), "emitter_floor_cells": round((below - extra / 2) / voxel, 2),
+                           "emitter_thickness_cells": round(max(t_min, 2.5 * voxel) / voxel, 2),
                            "resolution": resolution}
     ds.vorticity = vorticity
     ds.flame_vorticity = vorticity
