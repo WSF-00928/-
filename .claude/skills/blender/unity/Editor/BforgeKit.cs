@@ -313,9 +313,12 @@ namespace Bforge.EditorTools
             if (verts == null || co == null || verts.Length != co.Length || verts.Length == 0)
             { Debug.LogWarning($"[Bforge] cloth vertices unavailable for {bm.name} (configure pins manually)"); return; }
             float pinY = bm.cloth.pin_above_y;
+            // Cloth.vertices are in the space of the SkinnedMeshRenderer's rootBone (not its own transform):
+            // with bforge's 'root' bone (rot X 270) using smr.transform gave heights -0.31..0.17 -> 0 pins.
+            var space = smr.rootBone != null ? smr.rootBone : smr.transform;
             for (int i = 0; i < verts.Length; i++)
             {
-                float y = smr.transform.TransformPoint(verts[i]).y;          // bind pose, prefab at origin
+                float y = space.TransformPoint(verts[i]).y;                  // bind pose, prefab at origin
                 float below = pinY - y;
                 co[i].maxDistance = below <= 0.005f ? 0f : Mathf.Clamp(below * 1.5f, 0.02f, 0.5f);
                 co[i].collisionSphereDistance = 0f;
@@ -364,12 +367,17 @@ namespace Bforge.EditorTools
                     Check(v.z > 0f && Mathf.Abs(v.x) < Mathf.Abs(v.z) * 0.2f, "Walks forward (+Z)", $"averageSpeed=({v.x:F3},{v.y:F3},{v.z:F3})");
                 }
                 Check(anim != null && anim.runtimeAnimatorController != null && anim.applyRootMotion, "Animator ready", "controller + root motion");
-                // 루트 회전 0: 모델 루트가 아니라 Hips 의 부모(아마추어 노드)를 검사 — FBX 축 변환이 남으면 여기 X 90° 가 생김
+                // 루트 회전 0: 모델 루트 바로 아래의 아마추어 노드를 검사 — FBX 축 변환이 남으면 여기 X 90° 가 생김.
+                // Hips 의 부모는 'root' 같은 본일 수 있고 본은 고유 방향(예: X 270°)을 가지므로 검사 대상이 아님.
                 Transform armT = null;
                 if (av != null && av.isHuman)
                 {
                     var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
-                    if (hips != null) armT = hips.parent;
+                    if (hips != null)
+                    {
+                        armT = hips;
+                        while (armT.parent != null && armT.parent != inst.transform) armT = armT.parent;
+                    }
                 }
                 Check(armT != null && Quaternion.Angle(armT.localRotation, Quaternion.identity) < 0.5f && Vector3.Distance(armT.lossyScale, Vector3.one) < 1e-2f,
                       "Armature root clean (rot 0, scale 1)", armT == null ? "no hips parent" : $"{armT.name}: rot={armT.localEulerAngles} scale={armT.lossyScale}");

@@ -267,13 +267,15 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "out", "str
 
 
 def bake_torn_copy(src, frame):
-    """찢어진 상태를 정적 메쉬로 굽기 (Unity 에서 찢어지는 순간 메쉬 교체용)."""
-    am_ = src.modifiers["Armature"]
-    am_.show_viewport = False
+    """찢어진 상태를 정적 메쉬로 굽기 (Unity 에서 찢어지는 순간 메쉬 교체용).
+    rest 포즈로 평가: 포즈 상태로 구우면 FitShrinkwrap 대상인 몸이 그 프레임 자세로 남아 그 모양이 저장되고,
+    Unity 스키닝이 한 번 더 적용되어 판처럼 펼쳐졌음. 찢어짐 GN 은 rest_pos·시간만 써서 구멍 모양은 같음."""
+    arm.data.pose_position = "REST"
     scene().frame_set(frame)
     d = bpy.context.evaluated_depsgraph_get()
     me = bpy.data.meshes.new_from_object(src.evaluated_get(d), depsgraph=d)
-    am_.show_viewport = True
+    arm.data.pose_position = "POSE"
+    scene().frame_set(frame)
     o = core.new_object(src.name + "_Torn", me)
     o.parent = arm
     mm = o.modifiers.new("Armature", "ARMATURE")

@@ -143,8 +143,11 @@ def _deep_copy(objs):
             coll.objects.link(c)
         m[o] = c
     for o, c in m.items():
-        if o.parent in m:
+        if o.parent in m:   # parent 대입은 matrix_parent_inverse 를 단위행렬로 초기화 → 원본 값 복원
+            pinv = o.matrix_parent_inverse.copy()   # (본 부착 머리 메쉬가 1.5 m 앞으로 밀렸던 원인)
             c.parent = m[o.parent]
+            c.parent_type, c.parent_bone = o.parent_type, o.parent_bone
+            c.matrix_parent_inverse = pinv
         for md in c.modifiers:     # Armature.object, Shrinkwrap.target, Mirror.mirror_object 등 모든 오브젝트 참조
             for attr in ("object", "target", "auxiliary_target", "mirror_object", "offset_object", "origin",
                          "start_cap", "end_cap", "texture_coords_object"):
@@ -249,6 +252,30 @@ def _fk_humanoid(arm):
     return act
 
 
+def _bake_modifiers(objs, armatures) -> list:
+    """(익스포트 복제본 전용) Armature 를 제외한 모디파이어를 메쉬로 굽기 — FBX 익스포터의 use_mesh_modifiers 와
+    같은 결과(아마추어 REST 포즈로 평가)를 축 변환 '전'에 만든다. GN·Shrinkwrap 은 오브젝트 로컬 축으로 계산되므로
+    축 변환 뒤 평가하면 모양이 달라짐 (바람 흔들림 머리카락이 ~1 m 옆으로 밀렸음). 새로 만든 메쉬 목록 반환."""
+    made = []
+    prev = [(a, a.data.pose_position) for a in armatures]
+    for a, _ in prev:
+        a.data.pose_position = "REST"
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [bpy.data.meshes.new_from_object(o.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+              for o in objs]
+    for a, pp in prev:
+        a.data.pose_position = pp
+    for o, me in zip(objs, meshes):
+        old = o.data
+        o.data = me
+        made.append(me)
+        if old.users == 0:
+            bpy.data.meshes.remove(old)
+        for m in [m for m in o.modifiers if m.type != "ARMATURE"]:
+            o.modifiers.remove(m)
+    return made
+
+
 def export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None = None,
            rig_mode: str = "baked") -> str:
     """Unity 용 FBX. objects=None 이면 씬 전체.
@@ -302,7 +329,7 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
         renamed[o] = o.name
         o.name = o.name + "__bfsrc"
     dups = _deep_copy(sel)
-    fk_actions = []
+    fk_actions, baked_meshes = [], []
     try:
         for d, o in zip(dups, sel):
             d.name = renamed[o]
@@ -317,6 +344,10 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
                     act = _fk_humanoid(d)
                     if act is not None:
                         fk_actions.append(act)
+        if apply_modifiers:
+            baked_meshes = _bake_modifiers([d for d in dups if d.type == "MESH" and
+                                            any(m.type != "ARMATURE" for m in d.modifiers)],
+                                           [d for d in dups if d.type == "ARMATURE"])
         tops = [d for d in dups if d.parent not in dups]
         import math
         for t in tops:
@@ -337,6 +368,9 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
         bpy.data.batch_remove([d for d in dups if d.name in bpy.data.objects])
         for act in fk_actions:
             bpy.data.actions.remove(act)
+        for me in baked_meshes:
+            if me.name in bpy.data.meshes and me.users == 0:
+                bpy.data.meshes.remove(me)
         for o, n in renamed.items():
             o.name = n
     return path
