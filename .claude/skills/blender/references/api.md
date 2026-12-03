@@ -453,11 +453,17 @@ unity_kit.install_terrain(unity_project: str, terrain_manifest: str) -> dict
 
 ```python
 ref.analyze(path, k=5) -> dict      # palette[{hex,share,lab}] (Lab k-means, 배경 제외)·aspect·coverage·profile(64행 폭)·bbox
+    # + texture{detail(미세 세부 L*), edge(윤곽선 밀도), pattern(미세/거친 비)}·value_contrast·_layout(4×4 격자 Lab)
+    #   질감 반지름 = 외곽 박스 긴 변/64 → 해상도·거리 무관
 ref.snapshot(objs, path, view="front"|"side"|"left"|"back"|"three_quarter"|"top", res=512, samples=16, lighting="flat", frame=None)
     # 정사영·투명 배경 렌더 (씬 설정 복원). lighting="flat" = 조명 영향 최소(색 비교용).
 ref.compare(ref, cand, diff_path=None, thresh=None) -> dict
-    # metrics{palette_de, iou(좌우 반전 허용), profile_err, aspect_err}·pass·all_pass·score(0~1)·hints(한국어 수정 힌트).
-    # 기본 기준: ΔE ≤ 12, IoU ≥ 0.75, profile ≤ 0.08, aspect ≤ 0.10. diff 이미지: 노랑=겹침, 빨강=사진만, 초록=렌더만.
+    # metrics{palette_de, iou(좌우 반전 허용), profile_err, aspect_err, layout_de, detail_err, edge_err, pattern_err}
+    #   ·pass·all_pass·score(0~1: 팔레트 .25 IoU .3 프로파일 .15 종횡비 .1 색 배치 .1 질감 .1)·hints(한국어 수정 힌트: 칸별 색, 질감, 무늬 크기).
+    # 기본 기준: ΔE ≤ 12, IoU ≥ 0.75, profile ≤ 0.08, aspect ≤ 0.10, layout ≤ 18, detail ≤ 0.6, edge ≤ 0.12, pattern ≤ 0.6.
+    # diff 이미지: 노랑=겹침, 빨강=사진만, 초록=렌더만.
+ref.color_share(path, hex, de=18, glow=False) -> float   # 그 색으로 보이는 전경 비율. glow=True: 발광 과노출(더 밝고 색상각 ±30°)도 포함
+ref.share_of(lab_pixels, hex, de=18, glow=False)
 ref.color_gains(ref, cand, targets: list[hex]) -> {hex: {gain:(r,g,b), render, de}}   # 재질 색에 곱할 선형 배율
 ref.load(path) / ref.save(path, rgb) / ref.lab(rgb) / ref.mask(img) / ref.public(d)
 ```
@@ -466,38 +472,54 @@ ref.load(path) / ref.save(path, rgb) / ref.lab(rgb) / ref.mask(img) / ref.public
 
 ```python
 persona.design(p: dict, reference: dict | None=None) -> spec
-    # p: name, kind(boss|elite|minion), body(quadruped|biped), role(brute|skirmisher|caster|tank|...), element(fire|ice|poison|
+    # p: name, kind(boss|elite|minion), body(별칭: quadruped dragon spider insect wasp serpent wyrm gargoyle ogre …), wings(bool),
+    #    tail(bool, 이족 꼬리), story, story_effects{froude, windup, scale, traits, emissive, wings, why},
+    #    role(brute|skirmisher|caster|tank|...), element(fire|ice|poison|
     #    shadow|holy|earth|...), traits[...], scale(플레이어 1.8 m 배수), habitat(volcano|tundra|swamp|desert|forest|ruins|...).
     # spec: shape(circle|square|triangle), palette[primary/secondary/accent(emissive)], rules[근거 문장],
     #       clips{idle,move{speed_mps},attack{windup_s,recover_s},roar,hit,death}, targets{height_m, silhouette, accent_share,
     #       value_contrast}, terrain{palette, relief_m, vegetation_per_100m2, roughness, arena_radius_m}.
-    # reference(ref.analyze) 를 주면 팔레트·실루엣은 사진 값 우선 (규칙에 "레퍼런스 우선" 기록).
+    # reference(ref.analyze) 를 주면 팔레트·실루엣·강조색 비중·(저대비 사진이면) 명도 대비 목표는 사진 값 우선 ("레퍼런스 우선" 기록).
+    # spec["rig"] = {kind, wings, legs, wingspan, shoulder_h|hip_h|body_h+leg_span|radius+length} — 다리 길이 = Froude 길이.
     # story(자유 서술) → persona.parse_story 키워드 효과 (STORY_CUES 표) — spec["story"]{effects, cues}, 규칙에 근거 기록.
     # move.speed_mps = √(Fr·g·L): Fr = ROLE_FROUDE[role] × story, L = 키 × LEG_OF_HEIGHT[body]; clips.move.froude = 허용 범위.
-persona.parse_story(text) -> (effects{froude, windup, traits, emissive}, why[])
+persona.parse_story(text) -> (effects{froude, windup, scale, traits, emissive, wings}, why[])   # why 끝에 '미해석: 문장'
+persona.story_report(text) -> {matched[(문장, 근거)], unmatched[문장]}    # unmatched → Claude 가 story_effects 로 지정
+persona.apply_effects(effects, story_effects, why)   # EFFECT_RANGE(froude 0.3–3, windup 0.6–1.6, scale 0.5–2)로 자름
 persona.check(spec, objs=None, snapshot=None, clips=None, terrain=None) -> {rows[{check,pass,detail}], all_pass, failed}
     # clips.move 에 leg_m(creature.gait 기록)이 있으면 "보행 Froude" 검사 (걸음 주기 표시).
 persona.table(rep) -> str          # 마크다운 표
 ```
 
-## `creature` — 사족·날개 용·거미/곤충·뱀 리그 + 접지(발 미끄럼 0) 이동 + 보스 액션 클립.
+## `creature` — 사족·괴물 이족·거미/곤충·뱀 (+ 모든 체형 날개) 리그 + 접지 이동 + 보스 액션 클립 + 사진 자동 맞춤.
 
 ```python
 creature.quadruped(name, shoulder_h=1.4, body_len=1.8, width=0.7, neck_len=0.7, head_len=0.55, tail_len=1.4,
                    tail_segments=4, loc=(0,0,0), wingspan=0.0) -> arm
     # 본: root(+Z) pelvis spine chest neck1 neck2 head jaw tail1..n, 다리 4개(thigh/shin/foot, upperarm/forearm/hand).
     # wingspan>0: wing1·2·3.L/.R (휴지 = 편 상태). 지상 클립은 날개를 접고, all_clips 가 'fly'(제자리 호버링, 날갯짓 2.2/√폭 Hz) 추가.
-creature.arachnid(name, body_h=0.7, body_len=1.2, leg_span=3.0, legs=8|6, loc) -> arm
+creature.biped(name, hip_h=1.0, torso=None, width=1.0, arm_len=None, neck_len=None, head_len=None, tail_len=0, loc, wingspan=0) -> arm
+    # 괴물형 이족 (Generic): root pelvis spine chest neck1 head jaw, 팔 upperarm/forearm/hand(FK), 다리 thigh/shin/foot(IK, 무릎 앞), tail.
+    # 보행 = 좌우 반대 위상 듀티 0.62 + 반대쪽 팔 흔들기. 공격 = 두 팔 내려찍기, 포효 = 팔 벌리기, 사망 = 무릎 꿇고 쓰러짐.
+    # 사람 캐릭터(Unity Humanoid)는 rig.biped + motion 을 쓴다.
+creature.arachnid(name, body_h=0.7, body_len=1.2, leg_span=3.0, legs=8|6, loc, wingspan=0) -> arm
     # 본: root pelvis(두흉부) head jaw tail1·2(복부), 다리 L1..Ln/R1..Rn = femur/tibia/tarsus.<다리> (무릎 위).
     # 보행 = 교대 군 (같은 쪽 이웃·좌우 같은 번호 반대 위상), 듀티 0.6.
-creature.serpent(name, length=6, radius=0.25, segments=16, loc) -> arm
+creature.serpent(name, length=6, radius=0.25, segments=16, loc, wingspan=0) -> arm
     # 본: root pelvis(몸 앞) tail1..n-1, neck1 head jaw. 이동 = 측면 파동: 월드 고정 경로 x=A·sin(2πy/λ) 위를 관절마다
-    # 호 길이 행진 → path_error_m (= foot_slide_m) ~1 cm. λ = 0.45·길이, A = 0.05·길이. Froude 길이 = 2.4·radius.
+    # 호 길이 행진 → path_error_m (= foot_slide_m) ≤ 길이의 0.6 %. λ = 0.45·길이, A = 0.05·길이. Froude 길이 = 2.4·radius.
+# 날개 뿌리: 사족·이족 = 가슴, 뱀 = 몸 앞마디, 거미/곤충 = 두흉부. creature.flap_hz(span, kind) = 2.2/√폭 (곤충 ×4, ≤ 6 Hz).
 creature.legs_of(arm) / creature.kind_of(arm)          # 체형별 다리 표 (arm['bforge_creature']['legs'])
-creature.blockout(arm, palette=None, name=None) -> mesh   # 리그에서 튜브 몸통·다리·꼬리·날개막·발광 눈 → 거리 웨이트 스킨
+creature.blockout(arm, palette=None, name=None, shape=None, skin=True) -> mesh
+    # 리그에서 튜브 몸통·팔다리·꼬리·날개막·발광 눈 → 거리 웨이트 스킨. shape = SHAPE0 배율
+    # {girth, limb, head, length, width, pattern_scale, pattern_amt(0 단색 ~ 1 secondary 얼룩)}.
+creature.build_from_spec(spec, name, shape=None, loc=(0,0,0), skin=True) -> (arm, body)   # spec['rig'] → 리그 + 몸체
+creature.auto_fit(spec, ref_front, ref_side=None, name, work_dir=None, keys=(girth, limb, head, length, width),
+                  res=192, final_res=384, loc) -> {arm, body, shape, score, front, side, start, log}
+    # 형태 배율 좌표 하강(±20→10→5 %, 정면+측면 점수 평균) → 무늬 세기×크기 격자 + 다듬기(최종 해상도) → 스킨된 최종 몸체.
 creature.gait(arm, speed, gait_kind="walk"|"trot")   # 루프 1주기, 지지기 발 = 스트라이드×(u−duty/2) → 미끄럼 0 (측정 foot_slide_m)
 creature.idle / attack(windup_s, strike_s, recover_s) / roar / hit / death   # 액션은 제자리 (root 고정)
-creature.fly(arm, seconds=None, flap_hz=None)          # 날개 있는 사족만
+creature.fly(arm, seconds=None, flap_hz=None)          # 날개 있는 모든 체형 (이족 = 앞으로 기울고 다리 늘어짐, 뱀 = 몸 늘어지며 물결)
 creature.all_clips(arm, spec_clips) -> {clip: {action, frames, seconds, loop, speed_mps?, windup_s?, hit_frame?, flap_hz?}}
 # 포즈 부호 규약: 아마추어 축 회전. 앞(−Y)을 향한 본(척추→목→머리)은 +X = 아래, −X = 위 / 뒤(+Y)를 향한 꼬리는 +X = 위.
 creature.clip_info(arm)

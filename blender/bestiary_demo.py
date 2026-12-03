@@ -1,7 +1,7 @@
-"""새 체형 3종 — 날개 달린 용·거미·뱀: 페르소나 → 리그 힌트 → 리그·블록아웃·클립 → 검사 → Unity Generic FBX.
+"""체형 6종 — 날개 용·거미·뱀 + 날개 가고일(이족)·말벌(날개 곤충)·날개 뱀: 페르소나 → 리그 → 클립 → 검사 → Unity Generic FBX.
 
-각 크리처: persona.design (body 별칭 + story) → spec['rig'] 치수 → creature.quadruped(wingspan)/arachnid/serpent
-→ creature.blockout (스킨된 대역 메쉬) → creature.all_clips (용은 fly 포함) → persona.check → unity.export + manifest.
+각 크리처: persona.design (body 별칭 + story) → creature.build_from_spec (spec['rig'] 치수로 리그 + 스킨된 몸체)
+→ creature.all_clips (날개가 있으면 fly 포함) → persona.check → unity.export + manifest.
 출력: out/bestiary_unity/ (Unity 용 FBX·매니페스트), out/bestiary/ (보고서·프리뷰)
 """
 import json
@@ -21,24 +21,20 @@ PERSONAS = [
      "traits": ["cunning"], "story": "어둠 속을 재빠르게 움직이는 교활한 거미."},
     {"name": "Mireserpent", "kind": "boss", "body": "serpent", "role": "guardian", "element": "water", "scale": 2.5,
      "story": "늪을 느리게 미끄러지는 고대의 뱀, 눈이 빛난다."},
+    {"name": "Nightwarden", "kind": "boss", "body": "gargoyle", "role": "brute", "element": "earth", "scale": 2.0,
+     "story": "성당 지붕의 고대 석상, 밤이면 날개를 펴고 내려온다."},
+    {"name": "Venomwing", "kind": "elite", "body": "wasp", "role": "agile", "element": "poison", "scale": 1.6,
+     "story": "독침을 든 거대 말벌, 매복했다가 재빠르게 덮친다."},
+    {"name": "Skycoil", "kind": "boss", "body": "wyrm", "role": "caster", "element": "lightning", "scale": 2.2,
+     "story": "폭풍 구름 사이를 날아다니는 우아한 날개 뱀."},
 ]
 
 report, rigs = {}, []
 for i, P in enumerate(PERSONAS):
     spec = persona.design(P)
     h = spec["rig"]
-    loc = (i * 8.0 - 8.0, 0, 0)
-    if h["kind"] == "quadruped":
-        Hs = h["shoulder_h"]
-        arm = creature.quadruped(P["name"], shoulder_h=Hs, body_len=1.8 * Hs, width=0.7 * Hs, neck_len=0.8 * Hs,
-                                 head_len=0.5 * Hs, tail_len=1.6 * Hs, loc=loc, wingspan=h["wingspan"])
-    elif h["kind"] == "arachnid":
-        arm = creature.arachnid(P["name"], body_h=h["body_h"], body_len=1.4 * h["body_h"], leg_span=h["leg_span"],
-                                legs=h["legs"], loc=loc)
-    else:
-        arm = creature.serpent(P["name"], length=h["length"], radius=h["radius"], loc=loc)
-    pal = {c["role"]: c["hex"] for c in spec["palette"]}
-    body = creature.blockout(arm, pal)
+    loc = ((i % 3) * 8.0 - 8.0, (i // 3) * 9.0, 0)
+    arm, body = creature.build_from_spec(spec, P["name"], loc=loc)
     clips = creature.all_clips(arm, spec["clips"])
     chk = persona.check(spec, clips=clips)
     print(f"== {P['name']} ({h})")
@@ -56,7 +52,7 @@ for i, P in enumerate(PERSONAS):
                          "fbx": fbx, "manifest": man, "tris": sum(len(p.vertices) - 2 for p in body.data.polygons)}
 
 # ------------------------------------------------------------------ 프리뷰: 용 = 공격 텔레그래프, 거미 = 위협, 뱀 = 보행
-for (arm, clips), clip in zip(rigs, ("attack", "roar", "move")):
+for (arm, clips), clip in zip(rigs, ("attack", "roar", "attack", "fly", "fly", "fly")):
     arm.animation_data.action = bpy.data.actions[clips[clip]["action"]]
 scene().frame_set(30)
 sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
@@ -65,7 +61,7 @@ sun.data.energy = 3.5
 sun.rotation_euler = (0.8, 0.1, 0.6)
 ground = geo.plane("Ground", size=60)
 mat.assign(ground, mat.principled("Ground", "#3a3632", roughness=0.9))
-render.camera("Cam", loc=(14, -16, 8), target=(0, 0, 0.8), lens=30)
+render.camera("Cam", loc=(17, -14, 11), target=(0, 4.5, 1.2), lens=28)
 render.setup("CYCLES", 32, (1280, 640), fps=30, view="AgX")
 
 with open(os.path.join(OUT, "bestiary_report.json"), "w", encoding="utf-8") as f:

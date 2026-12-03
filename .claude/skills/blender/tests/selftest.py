@@ -231,6 +231,18 @@ def _persona():
     assert sr["palette"][2]["hex"] != sp["palette"][2]["hex"] or "레퍼런스" in " ".join(sr["rules"])
 t("persona.design(+reference)", _persona)
 
+def _story_llm():   # 키워드 표 밖 문장 → 미해석 보고, story_effects(LLM 해석) 는 범위 안으로 잘려 적용·기록
+    r = persona.story_report("공격 전 날개를 펼쳐 신호한다. 어린 시절 기사에게 눈을 잃었다.")
+    assert len(r["matched"]) == 1 and len(r["unmatched"]) == 1, r
+    d = persona.design({**P, "story": "어린 시절 기사에게 눈을 잃었다.",
+                        "story_effects": {"windup": 3.0, "traits": ["scarred"], "why": "외눈 → 신중"}})
+    assert any(x.startswith("미해석") for x in d["rules"]), d["rules"]
+    assert d["story"]["effects"]["windup"] == 1.6 and "scarred" in d["story"]["effects"]["traits"]
+    assert any("요청 3.0 범위 밖" in x for x in d["rules"])
+    big = persona.design({**P, "story": "산만한 거대 괴수"})
+    assert big["targets"]["height_m"][0] > persona.design(P)["targets"]["height_m"][0] * 1.2
+t("persona.story_report+story_effects", _story_llm)
+
 def _story_froude():
     slow = persona.design({**P, "story": "천 년을 잠든 느리고 육중한 거북, 균열이 빛나면 공격 신호"})
     base = persona.design(P)
@@ -260,7 +272,50 @@ def _creature():
 _cr = {}
 t("creature.quadruped+clips", lambda: _cr.update(zip(("arm", "body"), _creature())))
 
-def _bodies():   # 새 체형: 날개 용(fly)·거미(8다리 교대)·뱀(측면 파동) — 리그 힌트 → 클립 → 페르소나 검사
+def _texture_metrics():   # 질감·무늬·색 배치: 같은 실루엣이라도 무늬 유무를 잡아냄
+    spec = persona.design({**P, "story": ""})
+    spec["palette"][1]["hex"] = "#c8a060"                                                  # 무늬 색 대비 확보
+    pa = os.path.join(TMP, "tex_plain.png")
+    pb = os.path.join(TMP, "tex_pattern.png")
+    for sh, pth in (({"pattern_amt": 0.0}, pa), ({"pattern_amt": 1.0, "pattern_scale": 2.0}, pb)):
+        arm, body = creature.build_from_spec(spec, "STtex", sh, loc=(0, 80, 0), skin=False)
+        ref.snapshot([body], pth, view="front", res=160, samples=4)
+        creature._purge([body, arm])
+    c = ref.compare(pa, pb)
+    assert c["metrics"]["iou"] > 0.95, c["metrics"]                                       # 형태는 같음
+    assert c["metrics"]["detail_err"] > 0.25 and c["metrics"]["layout_de"] > 8, c["metrics"]          # 무늬 차이에 반응
+    assert ref.compare(pa, pa)["all_pass"]
+t("ref.texture+layout metrics", _texture_metrics)
+
+def _auto_fit():   # 숨긴 정답 형태로 그린 레퍼런스 → 기본 형태에서 출발해 사진 점수 상승 + 정답 쪽으로 이동
+    spec = persona.design({**P, "story": ""})
+    arm, body = creature.build_from_spec(spec, "STtruth", {"girth": 1.3, "length": 0.8}, loc=(0, 90, 0), skin=False)
+    rf = os.path.join(TMP, "fit_ref.png")
+    ref.snapshot([body], rf, view="front", res=128, samples=4)
+    rs = os.path.join(TMP, "fit_ref_side.png")
+    ref.snapshot([body], rs, view="side", res=128, samples=4)
+    creature._purge([body, arm])
+    fit = creature.auto_fit(spec, rf, rs, "STfit", work_dir=os.path.join(TMP, "fit"), keys=("girth", "length"),
+                            res=96, final_res=128, loc=(0, 90, 0))
+    assert fit["score"] > fit["start"]["score"] + 0.01, (fit["start"]["score"], fit["score"])
+    assert fit["shape"]["girth"] > 1.1 and fit["shape"]["length"] < 0.95, fit["shape"]
+    assert fit["body"].find_armature() == fit["arm"]                                       # 최종은 스킨됨
+t("creature.auto_fit (synthetic truth)", _auto_fit)
+
+def _bodies():   # 새 체형: 날개 용(fly)·거미(8다리 교대)·뱀(측면 파동) + 날개 이족·날개 곤충·날개 뱀 — 리그 힌트 → 클립 → 검사
+    for body, role in (("gargoyle", "brute"), ("wasp", "agile"), ("wyrm", "guardian")):
+        spec = persona.design({**P, "body": body, "role": role, "story": ""})
+        assert spec["rig"]["wings"] and "fly" in spec["clips"], spec["rig"]
+        arm, _ = creature.build_from_spec(spec, f"ST{body}", loc=(60, 40, 0))
+        clips = creature.all_clips(arm, spec["clips"])
+        lim = 0.006 * spec["rig"]["length"] if body == "wyrm" else 0.03                  # 뱀 = 경로 오차 (길이 대비)
+        assert clips["move"]["foot_slide_m"] <= lim, (body, clips["move"])
+        assert "fly" in clips, body
+        rep = persona.check(spec, clips=clips)
+        assert rep["all_pass"], (body, persona.table(rep))
+        arm.animation_data.action = bpy.data.actions[clips["fly"]["action"]]
+        bpy.context.scene.frame_set(1)
+        assert arm.pose.bones["pelvis"].head.z > arm.data.bones["pelvis"].head_local.z + 0.2, body   # 호버링 = 몸이 뜸
     for i, (body, role) in enumerate((("dragon", "brute"), ("spider", "agile"), ("serpent", "guardian"))):
         spec = persona.design({**P, "body": body, "role": role, "story": ""})
         h = spec["rig"]

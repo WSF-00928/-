@@ -47,12 +47,19 @@ BODY_ALIAS = {"quadruped": ("quadruped", False, 4), "beast": ("quadruped", False
               "arachnid": ("arachnid", False, 8), "spider": ("arachnid", False, 8), "scorpion": ("arachnid", False, 8),
               "insect": ("arachnid", False, 6), "hexapod": ("arachnid", False, 6), "beetle": ("arachnid", False, 6),
               "serpent": ("serpent", False, 0), "snake": ("serpent", False, 0), "naga": ("serpent", False, 0),
-              "biped": ("biped", False, 2), "humanoid": ("biped", False, 2)}
+              "wasp": ("arachnid", True, 6), "moth": ("arachnid", True, 6), "dragonfly": ("arachnid", True, 6),
+              "wyrm": ("serpent", True, 0), "coatl": ("serpent", True, 0), "amphiptere": ("serpent", True, 0),
+              "biped": ("biped", False, 2), "humanoid": ("biped", False, 2), "ogre": ("biped", False, 2),
+              "troll": ("biped", False, 2), "golem": ("biped", False, 2), "yeti": ("biped", False, 2),
+              "minotaur": ("biped", False, 2), "gargoyle": ("biped", True, 2), "demon": ("biped", True, 2),
+              "harpy": ("biped", True, 2), "angel": ("biped", True, 2)}
 HEIGHT_OF_BODY = {"quadruped": 0.55, "arachnid": 0.4, "serpent": 0.35, "biped": 1.0}
 G = 9.81
 
 # story 문장 → 측정 가능한 조정 (키워드는 한국어/영어). 각 항목: (키워드들, 효과, 설명)
-#   froude ×k, windup ×k, traits 추가, emissive(강조색 발광 필수)
+#   froude ×k, windup ×k, scale ×k, traits 추가, emissive(강조색 발광 필수), wings
+# 표에 없는 표현은 parse_story 가 '미해석 문장' 으로 돌려준다 → 스킬 사용자(Claude)가 읽고 persona['story_effects'] 로
+# 같은 효과 어휘를 직접 지정 (근거 문장 포함) → design 이 범위 검사 후 적용하고 규칙에 'LLM 해석' 으로 기록.
 STORY_CUES = [
     (("느리", "느린", "느릿", "육중", "무거", "굼뜬", "slow", "lumber", "heavy", "ponderous"),
      {"froude": 0.7, "windup": 1.1}, "느림/육중 → 보행 Fr ×0.7, 예비동작 ×1.1"),
@@ -65,13 +72,69 @@ STORY_CUES = [
     (("빛나", "발광", "타오르", "숨쉬듯", "glow", "shine", "pulse"), {"emissive": True}, "빛남 → 강조색 발광 필수"),
     (("신호", "예고", "전조", "telegraph", "warning"), {"windup": 1.1}, "공격 예고 강조 → 예비동작 ×1.1"),
     (("날개", "비행", "날아", "하늘", "wing", "fly", "flight", "soar"), {"wings": True}, "날개/비행 → 날개 리그 + fly 클립"),
+    (("거대", "산만", "집채", "거인", "colossal", "giant", "huge", "towering", "massive"),
+     {"scale": 1.25, "froude": 0.85}, "거대 → 체급 ×1.25, 보행 Fr ×0.85"),
+    (("작은", "새끼", "꼬마", "tiny", "small", "little", "runt"), {"scale": 0.75, "froude": 1.2}, "작음 → 체급 ×0.75, 보행 Fr ×1.2"),
+    (("사나", "야생", "흉포", "굶주", "feral", "savage", "ferocious", "hungry"), {"traits": ["feral"], "windup": 0.9},
+     "사나움 → trait feral, 예비동작 ×0.9"),
+    (("갑옷", "갑각", "철갑", "단단", "armor", "armour", "plated", "carapace"), {"traits": ["armored"], "froude": 0.9},
+     "갑옷 → trait armored, 보행 Fr ×0.9"),
+    (("부패", "타락", "오염", "저주", "corrupt", "cursed", "blight", "rot"), {"traits": ["corrupted"]}, "타락 → trait corrupted"),
+    (("우아", "기품", "위엄", "graceful", "elegant", "regal", "majestic"), {"traits": ["noble"], "windup": 1.05},
+     "우아함 → trait noble, 예비동작 ×1.05"),
+    (("숨어", "매복", "은신", "그림자", "stealth", "ambush", "lurk", "shadow"), {"traits": ["cunning"], "windup": 0.85},
+     "매복 → trait cunning, 예비동작 ×0.85 (짧은 예고)"),
+    (("침착", "고요", "느긋", "인내", "calm", "patient", "serene"), {"windup": 1.15}, "침착 → 예비동작 ×1.15"),
+    (("돌진", "들이받", "질주", "charge", "rush", "stampede"), {"froude": 1.3}, "돌진 → 보행 Fr ×1.3"),
+    (("늙은", "쇠약", "병든", "다친", "old", "frail", "wounded", "sick"), {"froude": 0.8, "windup": 1.1},
+     "쇠약 → 보행 Fr ×0.8, 예비동작 ×1.1"),
 ]
+# 효과 범위 (story_effects 직접 지정도 이 안으로 자름)
+EFFECT_RANGE = {"froude": (0.3, 3.0), "windup": (0.6, 1.6), "scale": (0.5, 2.0)}
 
 
-def parse_story(text: str) -> tuple[dict, list[str]]:
-    """story → (효과 합성, 근거 목록). 키워드 일치만 사용 (재현 가능, 보고서에 근거 표시)."""
+def _sentences(text: str) -> list[str]:
+    import re
+    return [x.strip() for x in re.split(r"[.!?。\n]+|(?<=[다요])\s", text or "") if x.strip()]
+
+
+def story_report(text: str) -> dict:
+    """문장별 해석 결과: {'matched': [(문장, [근거])], 'unmatched': [문장]} — unmatched 는 Claude 가 읽고
+    persona['story_effects'] 로 효과를 지정해야 하는 문장 (키워드 표가 못 읽은 의미)."""
+    out = {"matched": [], "unmatched": []}
+    for sent in _sentences(text):
+        _, why = parse_story(sent, _report=False)
+        (out["matched"].append((sent, why)) if why else out["unmatched"].append(sent))
+    return out
+
+
+def apply_effects(eff: dict, extra: dict | None, why: list[str]) -> dict:
+    """story_effects(LLM 해석) 를 효과에 합성. 숫자는 EFFECT_RANGE 로 자르고 근거를 규칙에 기록."""
+    if not extra:
+        return eff
+    reason = extra.get("why", "")
+    for k in ("froude", "windup", "scale"):
+        if k in extra:
+            lo, hi = EFFECT_RANGE[k]
+            v = min(hi, max(lo, float(extra[k])))
+            eff[k] = eff.get(k, 1.0) * v
+            why.append(f"LLM 해석 '{reason}' → {k} ×{v:g}" + ("" if v == float(extra[k]) else f" (요청 {extra[k]} 범위 밖 → 자름)"))
+    for t in extra.get("traits", []):
+        if t not in eff["traits"]:
+            eff["traits"].append(t)
+            why.append(f"LLM 해석 '{reason}' → trait {t}")
+    for k in ("emissive", "wings"):
+        if extra.get(k):
+            eff[k] = True
+            why.append(f"LLM 해석 '{reason}' → {k}")
+    return eff
+
+
+def parse_story(text: str, _report: bool = True) -> tuple[dict, list[str]]:
+    """story → (효과 합성, 근거 목록). 키워드 일치 (재현 가능, 보고서에 근거 표시).
+    표가 못 읽은 문장은 근거 목록 끝에 '미해석: ...' 으로 남긴다 (Claude 가 story_effects 로 보충)."""
     low = (text or "").lower()
-    eff = {"froude": 1.0, "windup": 1.0, "traits": [], "emissive": False, "wings": False}
+    eff = {"froude": 1.0, "windup": 1.0, "scale": 1.0, "traits": [], "emissive": False, "wings": False}
     why = []
     for keys, e, label in STORY_CUES:
         hit = next((k for k in keys if k in low), None)
@@ -80,10 +143,20 @@ def parse_story(text: str) -> tuple[dict, list[str]]:
         why.append(f"story '{hit}' → {label}")
         eff["froude"] *= e.get("froude", 1.0)
         eff["windup"] *= e.get("windup", 1.0)
+        eff["scale"] *= e.get("scale", 1.0)
         eff["traits"] += e.get("traits", [])
         eff["emissive"] |= e.get("emissive", False)
         eff["wings"] |= e.get("wings", False)
+    if _report and text:
+        for sent in story_report(text)["unmatched"]:
+            why.append(f"미해석: '{sent}' (키워드 없음 → 필요하면 persona['story_effects'] 로 지정)")
     return eff, why
+
+
+def flap_hz(span: float, kind: str) -> float:
+    """creature.flap_hz 와 같은 식 (bpy 없이 목표 계산용)."""
+    k = 4.0 if kind == "arachnid" else 1.0
+    return max(0.4, min(6.0 if kind == "arachnid" else 4.0, k * 2.2 / max(0.3, span) ** 0.5))
 
 
 # 서식지 → 지형 (팔레트, 고저차 m, 식생 밀도/100 m², 거칠기)
@@ -124,24 +197,29 @@ def design(p: dict, reference: dict | None = None) -> dict:
     kind = p.get("kind", "boss")
     rules = []
     story, story_why = parse_story(p.get("story", ""))
+    story = apply_effects(story, p.get("story_effects"), story_why)
     rules += story_why
     traits += [t for t in story["traits"] if t not in traits]
     votes = [SHAPE_OF[t] for t in traits if t in SHAPE_OF] + [ROLE_SHAPE.get(role, "square")] * 2
     shape = max(("square", "triangle", "circle"), key=votes.count)
     rules.append(f"형태 언어 = {shape} (성격 {traits} + 역할 {role} 다수결)")
 
-    scale = float(p.get("scale", 2.5 if kind == "boss" else 1.0))
+    scale = float(p.get("scale", 2.5 if kind == "boss" else 1.0)) * story.get("scale", 1.0)
     body_in = str(p.get("body", "biped")).lower()
     body, wings, n_legs = BODY_ALIAS.get(body_in, ("biped", False, 2))
-    wings = (wings or story["wings"] or bool(p.get("wings"))) and body == "quadruped"   # 날개 리그는 사족 몸통에
+    wings = wings or story["wings"] or bool(p.get("wings"))          # 날개는 모든 체형에 (뿌리 위치는 체형별)
     height = PLAYER_H * scale * HEIGHT_OF_BODY[body]
     rules.append(f"체급 {scale}× 플레이어 → 높이 {height:.2f} m ({body_in} → 리그 {body}"
                  f"{', 날개' if wings else ''}{f', 다리 {n_legs}' if body == 'arachnid' else ''})")
     # 리그 치수 힌트: 다리 길이(= Froude 길이) 가 아래 보행 목표와 같은 값이 되도록
     rig_hint = {"kind": body, "wings": wings, "legs": n_legs}
     lh = height * LEG_OF_HEIGHT.get(body, 0.45)
+    span_of = {"quadruped": 2.6, "biped": 1.6, "arachnid": 3.6, "serpent": 3.0}      # 날개폭 / 높이 (곤충은 다리 폭에 묻히지 않게)
+    rig_hint["wingspan"] = round(height * span_of[body], 2) if wings else 0.0
     if body == "quadruped":
-        rig_hint.update(shoulder_h=round(lh, 3), wingspan=round(height * 2.6, 2) if wings else 0.0)
+        rig_hint.update(shoulder_h=round(lh, 3))
+    elif body == "biped":
+        rig_hint.update(hip_h=round(lh, 3), tail_len=round(lh * 1.2, 2) if p.get("tail") else 0.0)
     elif body == "arachnid":
         rig_hint.update(body_h=round(lh, 3), leg_span=round(height * 4.0, 2))
     elif body == "serpent":
@@ -181,17 +259,21 @@ def design(p: dict, reference: dict | None = None) -> dict:
     clips = {"idle": {"loop": True}, "move": {"loop": True, "speed_mps": speed, "froude": (round(fr * 0.6, 3), round(fr * 1.5, 3))},
              "attack": {"windup_s": tele, "recover_s": rec}, "roar": {"duration_s": (1.2, 2.5)},
              "hit": {"duration_s": (0.25, 0.6)}, "death": {"duration_s": (1.5, 3.5)}}
-    if wings:   # 날갯짓 주파수 ∝ 1/√(날개폭) (큰 날개 = 느리고 무거운 날갯짓)
-        hz = 2.2 / max(0.3, rig_hint["wingspan"]) ** 0.5
+    if wings:   # 날갯짓 주파수 ∝ 1/√(날개폭) (큰 날개 = 느리고 무거운 날갯짓, 곤충형 ×4)
+        hz = flap_hz(rig_hint["wingspan"], body)
         clips["fly"] = {"loop": True, "flap_hz": (round(hz * 0.7, 2), round(hz * 1.3, 2))}
         rules.append(f"날개폭 {rig_hint['wingspan']} m → 날갯짓 {hz:.2f} Hz (±30%)")
     rules.append(f"역할 {role} → 공격 예비동작 {tele[0]:.2f}–{tele[1]:.2f}s")
     rules.append(f"보행 Froude {fr:.3f} × 다리 ≈ {leg:.2f} m ({body} 키의 {LEG_OF_HEIGHT.get(body, 0.45):.0%}) → "
                  f"이동 {speed} m/s (v = √(Fr·g·L), 거대할수록 느린 걸음 주기)")
 
+    acc_rng = (0.01, 0.15)
     if reference is not None:
         import numpy as np
         prim, sec, acc = _ref_palette(reference)
+        if acc:   # 강조색 면적도 사진 우선 (사진 비중 ×0.4–2.5, 페르소나 기본 1–15 % 와 합집합)
+            acc_rng = (round(acc["share"] * 0.4, 4) if acc["share"] >= 0.0125 else 0.0, round(min(0.3, max(0.02, acc["share"] * 2.5)), 3))
+            rules.append(f"레퍼런스 우선 강조색 비중: 사진 {acc['share']:.1%} → 목표 {acc_rng[0]:.1%}–{acc_rng[1]:.0%}")
         palette = [{"role": "primary", "hex": prim["hex"], "share": 0.6},
                    {"role": "secondary", "hex": sec["hex"], "share": 0.3},
                    {"role": "accent", "hex": acc["hex"] if acc else accent, "share": 0.1, "emissive": kind == "boss"}]
@@ -206,8 +288,12 @@ def design(p: dict, reference: dict | None = None) -> dict:
                 rules.append(f"레퍼런스 우선 실루엣 {key}: 사진 {val:.2f} 가 형태 언어 기본값 {lo}–{hi} 밖 → 목표 {sil[key]}")
     spec = {"persona": p, "shape": shape, "palette": palette, "rules": rules, "clips": clips,
             "targets": {"height_m": (round(height * 0.9, 2), round(height * 1.1, 2)), "silhouette": sil,
-                        "accent_share": (0.01, 0.15), "value_contrast": 25.0},
+                        "accent_share": acc_rng, "value_contrast": 25.0},
             "story": {"effects": story, "cues": story_why}, "rig": rig_hint}
+    if reference is not None and reference.get("value_contrast") is not None and reference["value_contrast"] < 25:
+        vc = round(reference["value_contrast"] * 0.8, 1)       # 사진이 저대비(석상·무채색)면 사진 우선
+        spec["targets"]["value_contrast"] = vc
+        rules.append(f"레퍼런스 우선 명도 대비: 사진 {reference['value_contrast']} L* → 목표 ≥ {vc}")
     if story["emissive"]:
         spec["palette"][2]["emissive"] = True
     if p.get("habitat"):
@@ -255,8 +341,7 @@ def check(spec: dict, objs=None, snapshot: str | None = None, clips: dict | None
         m = ref.mask(px)
         L = ref.lab(px[..., :3][m])
         for c in spec["palette"]:
-            tgt = ref.lab(np.array([[int(c["hex"][i:i + 2], 16) / 255 for i in (1, 3, 5)]]))[0]
-            share = float((np.linalg.norm(L - tgt, axis=1) < 18).mean())
+            share = ref.share_of(L, c["hex"], 18.0, glow=c["role"] == "accent" and c.get("emissive", False))
             if c["role"] == "accent":
                 lo, hi = t["accent_share"]
                 row("강조색 비중(약점)", lo <= share <= hi, f"{c['hex']} {share:.1%} (목표 {lo:.0%}–{hi:.0%})")

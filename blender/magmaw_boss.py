@@ -3,12 +3,14 @@
 입력:  docs/reference/magmaw_persona.json (페르소나), 정면 레퍼런스 (persona.reference.front)
 과정:  ① persona.design → 측정 목표(체급·실루엣·60-30-10 팔레트·텔레그래프 시간·지형)
        ② 형태 파라미터 자동 보정: 빌드 → 정면 스냅샷 → ref.compare → 좌표 하강 (점수 최대화)
+       ②-b 질감 보정: 균열 폭·균열 셀 크기를 사진의 질감·색 배치 지표(세부 에너지·윤곽선 밀도·무늬 크기)로 좌표 하강
        ③ 사족 리그 + 접지 보행 + 6 클립 (페르소나 템포) → persona.check
        ④ 텍스처 베이크 → Generic FBX(클립 6개) + 매니페스트
        ⑤ 화산 칼데라 아레나 지형 (평탄 반경·고저차·소품) → Unity Terrain 데이터
 출력:  out/magmaw_unity/ (Unity 용), out/magmaw/ (비교·검사·프리뷰)
 """
 import json
+import math
 import os
 
 from mathutils import Vector
@@ -164,6 +166,52 @@ top = max((body.matrix_world @ v.co).z for v in body.data.vertices)
 K = sum(spec["targets"]["height_m"]) / 2 / top
 geo.deform_verts(body, lambda v: v * K)
 print("SCALE", round(top, 3), "->", round(top * K, 3), "k", round(K, 3))
+
+
+# ②-b 질감 보정 (최종 크기에서: 무늬는 오브젝트 좌표 기준이라 스케일 후에 맞춤)
+def shell_nodes():
+    nt = SHELL.node_tree
+    return (next(n for n in nt.nodes if n.bl_idname == "ShaderNodeMapRange"),
+            next(n for n in nt.nodes if n.bl_idname == "ShaderNodeTexVoronoi"))
+
+
+def set_pattern(crack, cell, glow=1.0):
+    mr, vo = shell_nodes()
+    next(n for n in SHELL.node_tree.nodes if n.bl_idname == "ShaderNodeMath").inputs[1].default_value = 8.0 * glow   # 발광 세기
+    mr.inputs["From Max"].default_value = 0.035 * crack     # 균열 폭
+    vo.inputs["Scale"].default_value = 2.2 * cell / K        # 균열 셀 밀도 (스케일 보정)
+
+
+def eval_pattern(tp, tag):
+    set_pattern(**tp)
+    path = os.path.join(OUT, f"tex_{tag}.png")
+    ref.snapshot([body], path, view="front", res=384, samples=8)      # 질감은 최종과 같은 해상도로 (가는 균열이 뭉개지지 않게)
+    c = ref.compare(ref_a, path)
+    # 강조색(발광) 면적도 사진과 같게: 사진 비중 대비 |ln 비| 를 감점 (과노출되면 다른 색으로 측정됨)
+    acc_ref = ref.color_share(REF_FRONT, PAL["accent"], glow=True)
+    acc_got = ref.color_share(path, PAL["accent"], glow=True)
+    c = {**c, "score": c["score"] - 0.1 * min(1.0, abs(math.log((acc_got + 0.003) / (acc_ref + 0.003))))}
+    if ref_s is not None:
+        ps = os.path.join(OUT, f"tex_{tag}_side.png")
+        ref.snapshot([body], ps, view="side", res=384, samples=8)
+        c = {**c, "score": (c["score"] + ref.compare(ref_s, ps)["score"]) / 2}
+    tex_log.append({"tag": tag, "params": dict(tp), "score": round(c["score"], 4), "accent": round(acc_got, 4),
+                    **{k: c["metrics"].get(k) for k in ("layout_de", "detail_err", "edge_err", "pattern_err")}})
+    return c
+
+
+tex_log = []
+tparams = {"crack": 1.0, "cell": 1.0, "glow": 1.0}
+tbest = eval_pattern(tparams, "start")
+for rnd, fs in enumerate(((0.3, 0.5, 0.7, 1.4), (0.6, 0.8, 1.25), (0.9, 1.1))):
+    for k in tparams:
+        for f in fs:
+            trial = {**tparams, k: round(tparams[k] * f, 3)}
+            c = eval_pattern(trial, f"r{rnd}_{k}_{f}")
+            if c["score"] > tbest["score"] + 1e-4:
+                tbest, tparams = c, trial
+set_pattern(**tparams)
+print("TEX", tex_log[0], "->", tparams, round(tbest["score"], 3), tbest["metrics"])
 front = os.path.join(OUT, "front_final.png")
 ref.snapshot([body], front, view="front", res=384, samples=16)
 final_cmp = ref.compare(ref_a, front, diff_path=os.path.join(OUT, "front_diff.png"))
@@ -180,7 +228,7 @@ def skin_bsdf():
 
 color_log = []
 for it in range(3):
-    if final_cmp["pass"]["palette_de"]:
+    if final_cmp["pass"]["palette_de"] and final_cmp["pass"].get("layout_de", True):
         break
     g = ref.color_gains(ref_a, front, [PAL["primary"], PAL["secondary"]])
     color_log.append({"iter": it, "palette_de": final_cmp["metrics"]["palette_de"], "gains": g})
@@ -245,6 +293,7 @@ render.setup("CYCLES", 48, (1280, 720), fps=30, view="AgX")
 report = {"persona": P["name"], "rules": spec["rules"], "fit": {"start": start_metrics, "final": final_cmp["metrics"],
           "score_start": log[0]["score"], "score_final": final_cmp["score"], "params": params, "passes": final_cmp["pass"],
           "hints": final_cmp["hints"], "iterations": log, "color_correction": color_log,
+          "texture": {"params": tparams, "start": tex_log[0], "iterations": tex_log},
                   "side": side_cmp and {"final": side_cmp["metrics"], "passes": side_cmp["pass"], "score": side_cmp["score"],
                                         "hints": side_cmp["hints"]}},
           "persona_check": check, "terrain_check": tcheck, "terrain": tstats, "clips": clips,

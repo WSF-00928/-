@@ -164,19 +164,28 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 | 지형 고저차·식생 밀도·아레나 반경·지형 팔레트 | 페르소나 서식지 | `persona.design()["terrain"]` |
 
 1. 입력: 정면(+가능하면 측면) 사진(단색/투명 배경 권장) + 페르소나 JSON
-   `{"name","kind":"boss|elite|minion","body":"quadruped|dragon|spider|insect|serpent|biped","role":"brute|...","element","traits":[...],"scale","habitat",
+   `{"name","kind":"boss|elite|minion","body":"quadruped|dragon|spider|insect|wasp|serpent|wyrm|gargoyle|ogre|...","role":"brute|...","element","traits":[...],"scale","habitat",
    "story":"자유 서술","reference":{"front":"...png","side":"...png"}}`.
-   `story` 는 키워드로 해석돼 규칙에 근거가 남는다 (느림/육중 → 보행 Fr ×0.7, 빠름 → ×1.6, 고대/분노 → trait, 빛남 → 강조색 발광, 신호/예고 → 예비동작 ×1.1, 날개/비행 → 날개 리그 + fly 클립).
-   `body` 별칭: dragon·wyvern·griffin = 사족+날개, spider·scorpion = 8다리, insect·beetle = 6다리, serpent·snake·naga = 다리 없음.
+   `story` 는 키워드 표(STORY_CUES: 속도·크기·성격·발광·날개·갑옷·타락·매복·돌진·쇠약 …)로 해석돼 규칙에 근거가 남는다.
+   **표가 못 읽은 문장은 규칙에 `미해석: '…'` 으로 남는다 → 반드시 읽고 의미를 `persona["story_effects"]` 로 지정**
+   (`{"froude","windup","scale"(배율),"traits":[…],"emissive","wings","why":"근거"}` — 범위 밖 값은 잘리고 "LLM 해석" 으로 기록).
+   `persona.story_report(story)` 로 문장별 해석/미해석을 먼저 볼 수 있다.
+   `body` 별칭: dragon·wyvern·griffin = 사족+날개, spider·scorpion = 8다리, insect·beetle = 6다리, wasp·moth·dragonfly = 6다리+날개,
+   serpent·snake·naga = 다리 없음, wyrm·coatl = 뱀+날개, ogre·troll·golem·yeti·minotaur = 괴물 이족, gargoyle·demon·harpy·angel = 이족+날개.
+   날개는 어떤 체형에도 (`"wings": true` 또는 story '날개/비행').
    `spec["rig"]` = 체형별 리그 치수 힌트 (다리 길이가 Froude 보행 목표와 같은 값이 되도록 계산됨).
    사진이 없으면 사용자에게 받거나, 대체 컨셉을 만들 땐 파일명에 `_TEST` 를 붙이고 보고에 "대체 레퍼런스"라고 명시.
 2. `spec = persona.design(P, reference=ref.analyze(photo))` → `spec["rules"]` (모든 결정의 근거) 를 사용자에게 공유.
 3. 형태를 **파라미터 함수**로 만들고 `ref.snapshot([obj], png, view="front")` (+ 측면 사진이 있으면 `view="side"`) →
-   `ref.compare` 점수(뷰 평균)로 좌표 하강 (폭·높이·머리·몸 길이 등 × ±15 % → ±7 %). 몸 길이는 측면에서만 보인다. 통과 기준: ΔE ≤ 12, IoU ≥ 0.75, 행 프로파일 ≤ 0.08, 종횡비 ≤ 0.10.
+   `ref.compare` 점수(뷰 평균)로 좌표 하강 (폭·높이·머리·몸 길이 등 × ±15 % → ±7 %). 몸 길이는 측면에서만 보인다. 통과 기준: ΔE ≤ 12, IoU ≥ 0.75, 행 프로파일 ≤ 0.08, 종횡비 ≤ 0.10,
+   **색 배치(4×4 격자) ΔE ≤ 18, 질감 세부 |ln비| ≤ 0.6, 윤곽선 밀도 차 ≤ 0.12, 무늬 크기 |ln비| ≤ 0.6** — 질감·무늬 파라미터(균열 폭·셀 크기·발광 등)도
+   같은 방식으로 최종 해상도에서 좌표 하강 (예: Magmaw 균열 폭 ×0.3·셀 ×0.7·발광 ×0.7 → 세부 오차 0.39 → 0.15).
+   **전용 모델 없이 바로 맞추려면 `creature.auto_fit(spec, 정면, 측면)`**: 리그 치수 + 몸 굵기·팔다리·머리·길이·폭 배율 + 몸 무늬(세기×크기 격자)를
+   사진 점수로 찾아 스킨된 최종 몸체를 돌려준다 (숨긴 정답 시험: 굵기 1.32/1.35, 팔다리 1.19/1.2, 점수 0.78 → 0.87).
    색이 남으면 `ref.color_gains(ref_a, png, [primary, secondary])` 배율을 재질 색에 곱해 1~3회 반복.
    그 뒤 균일 스케일로 체급 높이에 맞춤 (비율 유지).
-4. 리그·클립: `spec["rig"]["kind"]` 에 맞춰 `creature.quadruped(..., wingspan=)` / `creature.arachnid(body_h, leg_span, legs=8|6)` /
-   `creature.serpent(length, radius)` + `rig.skin(body, arm, "distance")` (대역 메쉬가 필요하면 `creature.blockout(arm, palette)`)
+4. 리그·클립: `creature.build_from_spec(spec, name, shape)` (또는 auto_fit 결과) — 내부적으로 `spec["rig"]["kind"]` 에 맞춰
+   `creature.quadruped / biped / arachnid / serpent(..., wingspan=)` + `creature.blockout` (스킨). 직접 모델링한 몸이면 리그만 만들고 `rig.skin(body, arm, "distance")`
    + `creature.all_clips(arm, spec["clips"])` (idle/move/attack/roar/hit/death, 날개 있으면 +fly 호버링 루프; 발 미끄럼 0 설계·측정,
    거미는 교대 군 보행, 뱀은 월드 고정 사인 경로를 따르는 측면 파동 — 경로 오차를 foot_slide_m 로 기록). 이동 속도는 v = √(Fr·g·다리) — 역할별 Froude 로 다리 길이에 묶어
    거대 보스가 종종걸음이 되지 않게 함 (검사 "보행 Froude"). `persona.check(spec, [arm], snapshot=, clips=)` 가 전부 PASS 여야 함.
@@ -217,4 +226,4 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 `flame_chemistry`(불꽃 반응), `wildfire_spread`(화재 확산), `wind_storm`(바람), `fx_campfire`, `fx_showcase`,
 `physics_playground`, `character_walk` — 모두 `examples/`. 사진+페르소나 보스·아레나: 프로젝트 `blender/magmaw_boss.py`.
 CLI 보조: `forge.py ref analyze <사진>` / `forge.py ref compare <사진> <렌더>` (팔레트·실루엣 수치 + diff 이미지).
-전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (139 checks, Unity FBX 왕복·Generic 멀티클립·텍스처 베이크·지형 포함).
+전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (142 checks, Unity FBX 왕복·Generic 멀티클립·텍스처 베이크·지형 포함).

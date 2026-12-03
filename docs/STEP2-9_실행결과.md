@@ -78,11 +78,25 @@ selftest 138 checks PASS · Unity 보스/지형/StreetWalker 모두 USABLE · �
 - 이미지: `docs/previews/bestiary_blender.png`, `cinderwing_unity_fly.png`, `cinderwing_unity_attack.png`, `silkfang_unity_roar.png`, `mireserpent_unity_attack.png`
 - Magmaw 재생성 후 맞춤 수치 동일 (정면 ΔE 10.13 / IoU 0.937, 측면 9.01 / 0.861), 아레나 Play 캡처 갱신 (예비동작에서 머리 들기, 위치 고정)
 
+## 한계 개선 (4차) — 날개·자동 맞춤·story·질감
+
+| 한계 | 해결 | 측정 |
+|---|---|---|
+| 날개는 사족에만 | 날개 3마디 ×2 를 모든 체형에 (이족 = 가슴, 뱀 = 앞마디, 곤충 = 두흉부). 새 `creature.biped` (괴물형 이족, Generic). 별칭 gargoyle·demon·harpy(이족+날개), wasp·moth(곤충+날개), wyrm·coatl(뱀+날개), ogre·troll·golem(이족) | Nightwarden(가고일) 미끄럼 0.11 cm, fly 0.91 Hz · Venomwing(말벌) 미끄럼 0, 날개폭 5.2 m, fly 3.9 Hz (비행 중 다리를 모아 늘어뜨림) · Skycoil(날개 뱀) 경로 오차 3.6 cm/6.9 m · Mireserpent 는 build_from_spec 로 바꾼 뒤 4.1 cm/7.9 m (기준: 길이의 0.6 %) — 6종 모두 페르소나 PASS, Unity USABLE 상태 7 (Fly) |
+| 대역 메쉬는 확인용 | `creature.auto_fit(spec, 정면, 측면)`: 몸 굵기·팔다리·머리·길이·폭 배율 좌표 하강 + 무늬 세기×크기 격자 → 스킨된 최종 몸체 (`blender/autofit_demo.py`) | Stoneclaw (숨긴 정답 시험): 점수 0.78 → 0.87, 굵기 1.32/정답 1.35, 팔다리 1.19/1.2, 머리 0.9/0.85, 길이 0.96/0.9 · 정면·측면 8개 지표 모두 PASS · Unity USABLE |
+| story 는 키워드만 | 키워드 표 확장 (거대·작은·사나움·갑옷·타락·우아·매복·침착·돌진·쇠약) + 표가 못 읽은 문장은 규칙에 `미해석: '…'` → Claude 가 `story_effects` 로 의미 지정 (범위 클램프, "LLM 해석" 근거 기록), `persona.story_report` | selftest: 미해석 1문장 검출, windup 3.0 요청 → 1.6 으로 잘림·기록, '거대' → 키 ×1.25 |
+| 사진 비교는 윤곽·색만 | `ref.compare` 에 색 배치(4×4 격자 ΔE)·세부 질감·윤곽선 밀도·무늬 크기 지표 추가, 발광 고려 강조색 비중 (`ref.color_share(glow=True)`) | Magmaw: 균열이 사진보다 4배 촘촘했던 것을 검출 → 질감 파라미터 맞춤 (균열 ×0.3·셀 ×0.7·발광 ×0.7), 세부 오차 0.61 → 0.31, 색 배치 23.0 → 17.3, 정면·측면 모두 PASS, 페르소나 PASS |
+
+- 사진이 저대비(석상 등)면 명도 대비 목표도 사진 우선, 사진의 강조색 비중이 거의 0이면 최소 비중 요구를 없앰.
+- selftest 142 checks PASS (날개 이족·곤충·뱀, 질감 지표 반응, auto_fit 정답 복원, story_effects).
+- Unity 배치 검증: Cinderwing·Silkfang·Mireserpent·Nightwarden·Venomwing·Skycoil·Stoneclaw·Magmaw·StreetWalker 모두 USABLE, MagmawCaldera 지형 USABLE.
+- 이미지: `docs/previews/bestiary_blender.png` (6종), `stoneclaw_autofit_fly.png`, `stoneclaw_front_diff.png`, 테스트 레퍼런스 `docs/reference/stoneclaw_*_TEST.png`
+
 ## 남은 한계
-- story 해석은 키워드 표 기반 (표에 없는 표현은 무시 — 규칙 목록에 근거가 안 남으면 반영 안 된 것).
-- 레퍼런스 비교는 실루엣·팔레트 수준 (질감·세부 무늬는 비교하지 않음).
-- 비행은 제자리 호버링 클립 — 공중 이동 경로·고도는 게임 로직 몫. 날개 리그는 사족 몸통에만 (날개 달린 이족·뱀은 미지원).
-- `blockout` 은 대역 메쉬 — 사진에 맞춘 최종 형태는 Magmaw 처럼 파라미터 모델 + ref.compare 로 만든다.
+- auto_fit 은 리그 기반 튜브 몸체의 배율·무늬만 맞춤 — 뿔·갑각·비늘 같은 부속 형태는 전용 파라미터 모델(Magmaw 방식)이 필요. 머리 배율처럼 실루엣 기여가 작은 값은 잘 복원되지 않음.
+- 무늬는 노이즈 얼룩 1종 — 줄무늬·반점처럼 종류가 다른 무늬는 지표가 차이를 보고하지만 자동으로 바꾸지는 않음.
+- 비행은 제자리 호버링 클립 — 공중 이동 경로·고도는 게임 로직 몫.
+- story 의 미해석 문장은 Claude 가 읽고 story_effects 로 옮겨야 반영됨 (스크립트 단독 실행 시에는 보고만).
 
 ## 이미지
 - Blender 최종: `docs/previews/magmaw_blender.png` · 정면 맞춤: `magmaw_front_fit.png` · 겹침(diff): `magmaw_front_diff.png`, 측면 `magmaw_side_diff.png`

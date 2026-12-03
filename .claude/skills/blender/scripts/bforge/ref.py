@@ -2,10 +2,13 @@
 
 - analyze(path)          : 전경 마스크(알파 또는 테두리 배경색 차이) → 팔레트(Lab k-means), 종횡비, 세로 폭 프로파일
 - snapshot(objs, path)   : 레퍼런스와 같은 조건의 비교용 렌더 (정사영·투명 배경·Standard 뷰, 씬 설정은 복원)
-- compare(ref, cand)     : 팔레트 ΔE, 실루엣 IoU(좌우 반전 허용), 폭 프로파일 오차, 종횡비 오차 → 점수·PASS
+- compare(ref, cand)     : 팔레트 ΔE, 실루엣 IoU(좌우 반전 허용), 폭 프로파일 오차, 종횡비 오차,
+                           색 배치(4×4 격자 Lab ΔE), 질감(고주파 세부 에너지·윤곽선 밀도·무늬 크기) → 점수·PASS·힌트
                            + 겹침 이미지(diff_path: 빨강=사진만, 초록=렌더만, 노랑=겹침)
 
-판정 기준(기본): ΔE ≤ 12 (같은 계열 색), IoU ≥ 0.75, 프로파일 오차 ≤ 0.08, |ln 종횡비비| ≤ 0.10.
+판정 기준(기본): ΔE ≤ 12 (같은 계열 색), IoU ≥ 0.75, 프로파일 오차 ≤ 0.08, |ln 종횡비비| ≤ 0.10,
+색 배치 ΔE ≤ 18 (어디에 어떤 색이 있는지), 질감 |ln 세부비| ≤ 0.6, 윤곽선 밀도 차 ≤ 0.12, 무늬 크기 |ln 비| ≤ 0.6.
+질감 지표는 몸체 크기 기준으로 정규화(외곽 박스 1/64 단위)해서 해상도·거리와 무관하다.
 배경이 복잡한 사진은 배경을 지운 PNG(알파) 를 쓰는 것이 정확하다.
 """
 from __future__ import annotations
@@ -18,7 +21,9 @@ import numpy as np
 
 N = 64   # 실루엣 정규화 해상도
 
-THRESH = {"palette_de": 12.0, "iou": 0.75, "profile_err": 0.08, "aspect_err": 0.10}
+THRESH = {"palette_de": 12.0, "iou": 0.75, "profile_err": 0.08, "aspect_err": 0.10,
+          "layout_de": 18.0, "detail_err": 0.6, "edge_err": 0.12, "pattern_err": 0.6}
+GRID = 4   # 색 배치 격자
 
 
 # ------------------------------------------------------------------ 이미지 I/O
@@ -118,6 +123,45 @@ def _norm_sil(m: np.ndarray):
     return crop[ri][:, ci], (x1 - x0) / (y1 - y0), (int(x0), int(y0), int(x1), int(y1))
 
 
+def _box(x: np.ndarray, r: int) -> np.ndarray:
+    """(2r+1)² 상자 평균 (가장자리 복제, 누적합)."""
+    if r < 1:
+        return x.copy()
+    k = 2 * r + 1
+    c = np.pad(np.pad(x, r, mode="edge").cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    return (c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]) / (k * k)
+
+
+def _texture(a: np.ndarray, m: np.ndarray, bbox) -> dict:
+    """몸체 내부(윤곽 제외)의 질감·무늬 + 4×4 색 배치. 반지름 단위 r = 외곽 박스 긴 변 / 64."""
+    x0, y0, x1, y1 = bbox
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return {"detail": 0.0, "edge": 0.0, "pattern": 1.0, "layout": [[None] * GRID for _ in range(GRID)]}
+    Lab = lab(a[y0:y1, x0:x1, :3])
+    L = Lab[..., 0]
+    mc = m[y0:y1, x0:x1].astype(np.float64)
+    r = max(1, round(max(L.shape) / 64))
+    inner = _box(mc, 2 * r) > 0.995                             # 실루엣 경계에서 떨어진 내부만
+    if inner.sum() < 40:
+        inner = mc > 0.5
+    fine = L - _box(L, r)                                       # 미세 세부 (무늬 선·균열·비늘)
+    coarse = _box(L, r) - _box(L, 4 * r)                        # 큰 얼룩·판
+    gy, gx = np.gradient(_box(L, max(1, r // 2)))
+    g = np.hypot(gx, gy) * r                                    # 몸체 크기 기준 기울기
+    det = float(fine[inner].std())
+    co = float(coarse[inner].std())
+    lay = []
+    hs, ws = np.array_split(np.arange(L.shape[0]), GRID), np.array_split(np.arange(L.shape[1]), GRID)
+    for ri in hs:
+        row = []
+        for ci in ws:
+            cm = mc[np.ix_(ri, ci)] > 0.5
+            row.append([round(float(v), 1) for v in Lab[np.ix_(ri, ci)][cm].mean(0)] if cm.mean() > 0.3 else None)
+        lay.append(row)
+    return {"detail": round(det, 2), "edge": round(float((g[inner] > 12).mean()), 3),
+            "pattern": round((det + 0.5) / (co + 0.5), 3), "layout": lay}
+
+
 def analyze(path: str, k: int = 5) -> dict:
     a = load(path)
     m = mask(a)
@@ -134,9 +178,13 @@ def analyze(path: str, k: int = 5) -> dict:
         j = np.argmin(((L - c[i]) ** 2).sum(1))
         pal.append({"hex": _hex(fg[j]), "share": round(float(share[i]), 3), "lab": [round(float(v), 1) for v in c[i]]})
     profile = sil.mean(1)   # 세로 64줄별 채움 비율 (위→아래)
+    tex = _texture(a, m, bbox)
     return {"path": path, "size": [a.shape[1], a.shape[0]], "coverage": round(float(m.mean()), 3),
             "bbox": bbox, "aspect": round(float(aspect), 3), "palette": pal,
-            "profile": [round(float(v), 3) for v in profile], "_sil": sil}
+            "profile": [round(float(v), 3) for v in profile],
+            "texture": {k2: tex[k2] for k2 in ("detail", "edge", "pattern")},
+            "value_contrast": round(float(np.percentile(L[:, 0], 97) - np.median(L[:, 0])), 1),
+            "_layout": tex["layout"], "_sil": sil}
 
 
 # ------------------------------------------------------------------ 비교용 렌더
@@ -244,15 +292,49 @@ def compare(ref: str | dict, cand: str | dict, diff_path: str | None = None, thr
     i0, i1 = iou(sa, sb), iou(sa, sb[:, ::-1])
     mirrored = i1 > i0
     sbm = sb[:, ::-1] if mirrored else sb
+    ta, tb = A.get("texture"), B.get("texture")
+    la = A.get("_layout")
+    lb = B.get("_layout")
+    lb = [row[::-1] for row in lb] if (lb and mirrored) else lb
+    cells = []
+    if la and lb:
+        for ri in range(GRID):
+            for ci in range(GRID):
+                if la[ri][ci] is not None and lb[ri][ci] is not None:
+                    cells.append((ri, ci, float(np.linalg.norm(np.array(la[ri][ci]) - np.array(lb[ri][ci])))))
     m = {"palette_de": round(_palette_de(A["palette"], B["palette"]), 2),
          "iou": round(max(i0, i1), 3),
          "profile_err": round(float(np.abs(np.array(A["profile"]) - np.array(B["profile"])).mean()), 4),
          "aspect_err": round(abs(math.log(max(1e-6, B["aspect"]) / max(1e-6, A["aspect"]))), 4)}
+    if cells:
+        m["layout_de"] = round(float(np.mean([c[2] for c in cells])), 2)
+    if ta and tb:
+        m["detail_err"] = round(abs(math.log((tb["detail"] + 1) / (ta["detail"] + 1))), 3)
+        m["edge_err"] = round(abs(tb["edge"] - ta["edge"]), 3)
+        m["pattern_err"] = round(abs(math.log(tb["pattern"] / ta["pattern"])), 3)
     ok = {"palette_de": m["palette_de"] <= t["palette_de"], "iou": m["iou"] >= t["iou"],
           "profile_err": m["profile_err"] <= t["profile_err"], "aspect_err": m["aspect_err"] <= t["aspect_err"]}
-    score = (max(0.0, 1 - m["palette_de"] / 40) * 0.3 + m["iou"] * 0.35 +
-             max(0.0, 1 - m["profile_err"] * 5) * 0.2 + max(0.0, 1 - m["aspect_err"] * 3) * 0.15)
+    for key in ("layout_de", "detail_err", "edge_err", "pattern_err"):
+        if key in m:
+            ok[key] = m[key] <= t[key]
+    tex_s = max(0.0, 1 - (m.get("detail_err", 0) + m.get("pattern_err", 0)) / 2 - m.get("edge_err", 0))
+    score = (max(0.0, 1 - m["palette_de"] / 40) * 0.25 + m["iou"] * 0.3 +
+             max(0.0, 1 - m["profile_err"] * 5) * 0.15 + max(0.0, 1 - m["aspect_err"] * 3) * 0.1 +
+             max(0.0, 1 - m.get("layout_de", 0) / 40) * 0.1 + tex_s * 0.1)
     hints = []
+    if not ok.get("layout_de", True):
+        rows, cols = ["위", "위중", "아래중", "아래"], ["왼", "왼중", "오른중", "오른"]
+        for ri, ci, de in sorted(cells, key=lambda c: -c[2])[:3]:
+            if de > t["layout_de"]:
+                hints.append(f"색 배치: {rows[ri]}-{cols[ci]} 칸 사진 L*a*b* {la[ri][ci]} vs 렌더 {lb[ri][ci]} (ΔE {de:.0f})")
+    if not ok.get("detail_err", True):
+        hints.append(f"질감: 렌더 세부 {tb['detail']} vs 사진 {ta['detail']} L* → "
+                     f"{'무늬/요철을 강하게' if tb['detail'] < ta['detail'] else '더 매끈하게'}")
+    if not ok.get("edge_err", True):
+        hints.append(f"윤곽선(무늬 선) 밀도: 렌더 {tb['edge']:.0%} vs 사진 {ta['edge']:.0%}")
+    if not ok.get("pattern_err", True):
+        hints.append(f"무늬 크기: 렌더 미세/거친 비 {tb['pattern']} vs 사진 {ta['pattern']} → "
+                     f"{'무늬를 더 잘게' if tb['pattern'] < ta['pattern'] else '무늬를 더 크게'}")
     if not ok["aspect_err"]:
         hints.append(f"종횡비: 렌더 {B['aspect']} vs 사진 {A['aspect']} → {'더 넓게/낮게' if B['aspect'] < A['aspect'] else '더 좁게/높게'}")
     if not ok["profile_err"]:
@@ -277,6 +359,29 @@ def compare(ref: str | dict, cand: str | dict, diff_path: str | None = None, thr
     return {"metrics": m, "pass": ok, "all_pass": all(ok.values()), "score": round(score, 3), "mirrored": mirrored,
             "hints": hints, "ref_palette": [c["hex"] for c in A["palette"]],
             "render_palette": [c["hex"] for c in B["palette"]]}
+
+
+def share_of(L: np.ndarray, hex_color: str, de: float = 18.0, glow: bool = False) -> float:
+    """Lab 픽셀 배열 중 hex_color 로 보이는 비율. ΔE76 < de, glow=True 면 발광 과노출(더 밝고 색상각 ±30°,
+    채도 ≥ 목표의 40 %)도 같은 색으로 셈 — 발광 강조색은 렌더에서 노랗게/하얗게 떠도 같은 '빛나는 약점'으로 읽힌다."""
+    if not len(L):
+        return 0.0
+    tgt = lab(np.array([[int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]]))[0]
+    hit = np.linalg.norm(L - tgt, axis=1) < de
+    if glow:
+        ct = math.hypot(tgt[1], tgt[2])
+        if ct > 20:
+            ch = np.hypot(L[:, 1], L[:, 2])
+            dh = np.abs((np.degrees(np.arctan2(L[:, 2], L[:, 1]) - math.degrees(math.atan2(tgt[2], tgt[1])) + 180) % 360) - 180)
+            hit |= (L[:, 0] >= tgt[0] - 5) & (dh < 30) & (ch >= 0.4 * ct)
+    return float(hit.mean())
+
+
+def color_share(path: str, hex_color: str, de: float = 18.0, glow: bool = False) -> float:
+    """전경 중 hex_color 로 보이는 픽셀 비율 (강조색·발광 면적 측정; persona.check 와 같은 기준)."""
+    a = load(path)
+    m = mask(a)
+    return share_of(lab(a[..., :3][m]), hex_color, de, glow)
 
 
 def color_gains(ref: str | dict, cand: str | dict, targets: list[str]) -> dict:
