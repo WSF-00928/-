@@ -112,13 +112,24 @@ def _has_gpu() -> bool:
     return False
 
 
+def _output_format(r, fmt: str) -> None:
+    """출력 포맷 설정. 5.x 는 media_type(IMAGE/VIDEO) 을 먼저 바꿔야 해당 포맷을 고를 수 있음
+    (--video 후 --final 에서 'enum "PNG" not found in ('FFMPEG')' 오류였음)."""
+    im = r.image_settings
+    if hasattr(im, "media_type"):
+        want = "VIDEO" if fmt == "FFMPEG" else "IMAGE"
+        if im.media_type != want:
+            im.media_type = want
+    im.file_format = fmt
+
+
 def still(path: str, frame: int | None = None) -> str:
     sc = scene()
     if frame is not None:
         sc.frame_set(frame)
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    sc.render.image_settings.file_format = "PNG"
+    _output_format(sc.render, "PNG")
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
     return path
@@ -137,16 +148,11 @@ def animation(path_prefix: str, video=False, start: int | None = None, end: int 
     os.makedirs(os.path.dirname(os.path.abspath(path_prefix)), exist_ok=True)
     r.filepath = os.path.abspath(path_prefix)
     if video:
-        fmt = "FFMPEG"
-        try:
-            r.image_settings.file_format = fmt
-        except TypeError:  # 5.x: media_type 먼저
-            r.image_settings.media_type = "VIDEO"
-            r.image_settings.file_format = fmt
+        _output_format(r, "FFMPEG")
         r.ffmpeg.format, r.ffmpeg.codec = "MPEG4", "H264"
         r.ffmpeg.constant_rate_factor = "HIGH"
     else:
-        r.image_settings.file_format = "PNG"
+        _output_format(r, "PNG")
     bpy.ops.render.render(animation=True)
     return r.filepath
 

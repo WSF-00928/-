@@ -162,6 +162,93 @@ def _deep_copy(objs):
     return [m[o] for o in objs]
 
 
+# Unity Humanoid 는 체인이 끊기면(예: 다리 IK 가 발을 foot_ctrl 아래로 옮김) 필수 본을 못 찾아 isHuman=False
+HUMAN_PARENT = {
+    "LeftFoot": "LeftLowerLeg", "RightFoot": "RightLowerLeg",
+    "LeftLowerLeg": "LeftUpperLeg", "RightLowerLeg": "RightUpperLeg",
+    "LeftLowerArm": "LeftUpperArm", "RightLowerArm": "RightUpperArm",
+    "LeftHand": "LeftLowerArm", "RightHand": "RightLowerArm",
+}
+
+
+def _human_chain_breaks(arm) -> dict:
+    bones = arm.data.bones
+    return {c: p for c, p in HUMAN_PARENT.items()
+            if c in bones and p in bones and (bones[c].parent is None or bones[c].parent.name != p)}
+
+
+def _fk_humanoid(arm):
+    """(익스포트 복제본 전용) 제약(IK 등) 포함 평가 포즈를 FK 키로 굽고, 끊긴 Humanoid 체인을 다시 잇고,
+    아마추어 오브젝트·Hips 위 본(root 등)의 이동을 Hips 로 옮기고(루트 모션), 쓰이지 않는 비변형 컨트롤 본(foot_ctrl/knee_pole 등)을
+    제거. 생성한 액션을 반환 (해당 사항이 없으면 None)."""
+    from mathutils import Quaternion
+    breaks = _human_chain_breaks(arm)
+    if not breaks and "Hips" not in arm.data.bones:
+        return None
+    sc = bpy.context.scene
+    frames = range(sc.frame_start, sc.frame_end + 1)
+    cur = sc.frame_current
+    targets = {cn.subtarget for pb in arm.pose.bones for cn in pb.constraints if getattr(cn, "subtarget", "")}
+    targets |= {cn.pole_subtarget for pb in arm.pose.bones for cn in pb.constraints
+                if getattr(cn, "pole_subtarget", "")}
+    poses = []
+    m0 = None
+    for f in frames:
+        sc.frame_set(f)
+        if m0 is None:
+            m0 = arm.matrix_world.copy()
+        mo = m0.inverted() @ arm.matrix_world          # 오브젝트 이동(보행 전진 등)을 본 포즈에 합침
+        poses.append({pb.name: mo @ pb.matrix for pb in arm.pose.bones})
+    sc.frame_set(cur)
+    # Humanoid 는 Hips 위(비휴머노이드) 본의 움직임을 버림 → 그 이동/회전을 Hips 로 옮겨야 루트 모션이 남음
+    if "Hips" in arm.pose.bones:
+        for anc in arm.pose.bones["Hips"].parent_recursive:
+            rest = anc.bone.matrix_local.copy()
+            for pose in poses:
+                pose[anc.name] = rest
+    for pb in arm.pose.bones:
+        for cn in list(pb.constraints):
+            pb.constraints.remove(cn)
+    bone_parented = {o.parent_bone for o in bpy.data.objects if o.parent == arm and o.parent_type == "BONE"}
+    select_only([arm])
+    with bpy.context.temp_override(**override(arm)):
+        bpy.ops.object.mode_set(mode="EDIT")
+        eb = arm.data.edit_bones
+        for c, p in breaks.items():
+            eb[c].use_connect = False
+            eb[c].parent = eb[p]
+        for name in targets:
+            b = eb.get(name)
+            if b is not None and not b.use_deform and not b.children and name not in bone_parented:
+                eb.remove(b)
+        bpy.ops.object.mode_set(mode="OBJECT")
+    act = bpy.data.actions.new(arm.name + "_FK")
+    if arm.animation_data is None:
+        arm.animation_data_create()
+    arm.animation_data.action = act
+    arm.matrix_world = m0                               # 오브젝트는 시작 위치에 고정 (이동은 Hips 키로)
+    order = sorted(arm.pose.bones, key=lambda pb: len(pb.parent_recursive))
+    prev = {}
+    for f, pose in zip(frames, poses):
+        for pb in order:
+            if pb.name not in pose:
+                continue
+            m = pb.bone.matrix_local.inverted() @ pose[pb.name]
+            if pb.parent is not None and pb.parent.name in pose:
+                rest = pb.parent.bone.matrix_local.inverted() @ pb.bone.matrix_local
+                m = rest.inverted() @ pose[pb.parent.name].inverted() @ pose[pb.name]
+            loc, rot, scl = m.decompose()
+            if pb.name in prev:
+                rot.make_compatible(prev[pb.name])
+            prev[pb.name] = rot
+            pb.rotation_mode = "QUATERNION"
+            pb.location, pb.rotation_quaternion, pb.scale = loc, Quaternion(rot), scl
+            for path in ("location", "rotation_quaternion", "scale"):
+                pb.keyframe_insert(path, frame=f)
+    sc.frame_set(cur)
+    return act
+
+
 def export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None = None,
            rig_mode: str = "baked") -> str:
     """Unity 용 FBX. objects=None 이면 씬 전체.
@@ -215,9 +302,21 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
         renamed[o] = o.name
         o.name = o.name + "__bfsrc"
     dups = _deep_copy(sel)
+    fk_actions = []
     try:
         for d, o in zip(dups, sel):
             d.name = renamed[o]
+        # 본과 같은 이름의 오브젝트(예: 머리 메쉬 'Head')는 Unity 가 Jaw 등에 잘못 매핑 → "duplicate transform" 리그 오류
+        bone_names = {b.name for d in dups if d.type == "ARMATURE" for b in d.data.bones}
+        for d in dups:
+            if d.type != "ARMATURE" and d.name in bone_names:
+                d.name = d.name + "_Mesh"
+        if humanoid and animation:
+            for d in dups:
+                if d.type == "ARMATURE":
+                    act = _fk_humanoid(d)
+                    if act is not None:
+                        fk_actions.append(act)
         tops = [d for d in dups if d.parent not in dups]
         import math
         for t in tops:
@@ -236,6 +335,8 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
             bpy.ops.export_scene.fbx(bake_space_transform=False, **kw)
     finally:
         bpy.data.batch_remove([d for d in dups if d.name in bpy.data.objects])
+        for act in fk_actions:
+            bpy.data.actions.remove(act)
         for o, n in renamed.items():
             o.name = n
     return path
