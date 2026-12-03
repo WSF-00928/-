@@ -20,11 +20,11 @@
   unity   Unity 익스포트 (LOD·콜라이더·휴머노이드)
 """
 from . import anim, compat, core, fx, geo, light, mat, phys, report, render, rig
-from . import fire, garment, motion, nodes, unity, water, wind
+from . import fire, garment, motion, nodes, unity, unity_kit, water, wind
 from .core import get, hex_color, link, collection, look_at, parent, reset, scene, set_frames, transform
 
 __all__ = ["anim", "compat", "core", "fx", "geo", "light", "mat", "phys", "report", "render", "rig",
-           "fire", "garment", "motion", "nodes", "unity", "water", "wind",
+           "fire", "garment", "motion", "nodes", "unity", "unity_kit", "water", "wind",
            "get", "hex_color", "link", "collection", "look_at", "parent", "reset", "scene", "set_frames",
            "transform"]
 __version__ = "2.0.0"

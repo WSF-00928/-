@@ -61,6 +61,17 @@ python .claude/skills/blender/scripts/forge.py run .claude/skills/blender/exampl
 
 수식·보정 계수: `.claude/skills/blender/references/realism.md`
 
+## Unity 실사용 키트
+FBX 로 넘어가지 않는 것(절차적 재질·천 시뮬·찢어짐·바람)을 `<name>.bforge.json` 매니페스트로 기록하고 Unity 에서 재구성.
+```python
+from bforge import unity_kit
+unity_kit.write_manifest(fbx, armature, extra={...})           # Blender: FBX 옆에 매니페스트
+unity_kit.install_kit("<UnityProject>", fbx)                   # 키트 + FBX/매니페스트를 Assets/Bforge 로
+```
+Unity: `Bforge ▸ Build Prefab From Selected FBX` → 재질(URP/HDRP/Built-in)·Animator(루프·루트모션)·Cloth(고정점·다리 콜라이더)·
+`BforgeTearSwap`·`BforgeWind` 구성된 프리팹 + `Assets/Bforge/Reports/<name>_usability.md` 판정 (USABLE / NOT USABLE).
+배치: `Unity -batchmode -projectPath <proj> -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildAndValidate -bforgeFbx Assets/Bforge/Characters/X_Humanoid.fbx -quit`
+
 ## Unity 연동
 ```python
 r = unity.prepare(obj, lods=(1, .5, .2), collider="convex")   # name_LOD0..2 + name_ColliderConvex

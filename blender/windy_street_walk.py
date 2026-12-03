@@ -294,9 +294,16 @@ export_objs = [arm]                                   # 자식(몸·머리·머�
 fbx = unity.export(os.path.join(OUT, "StreetWalker.fbx"), export_objs, rig_mode="baked")
 torn.hide_render = True
 torn.hide_viewport = True
+# Unity 실사용 매니페스트: 재질·천·찢어짐 교체 시각·바람·검증 기대값
+from bforge import unity_kit  # noqa: E402
+manifest = unity_kit.write_manifest(fbx, arm, extra={
+    "tear": {"mesh": "TightsL", "torn_mesh": "TightsL_Torn", "time_s": round(TEAR_FRAME / FPS, 3)},
+    "expected": {"speed_mps": SPEED, "clip_s": round((F1 - F0) / FPS, 3), "forward": "+Z", "min_bones": 15,
+                 "max_tris": 60000},
+    "cloth_colliders": ["LeftUpperLeg", "LeftLowerLeg", "RightUpperLeg", "RightLowerLeg", "Hips"]})
 
 RESULT = {"gait": {k: gait[k] for k in ("stride", "cadence_spm", "duty", "foot_slide_max_m")},
           "feet": feet_check, "tear": tear_info, "stretch_L": stretch_check,
           "tear_state": tear_state,
-          "wind": dict(scene()["bforge_wind"]), "unity_fbx": fbx}
+          "wind": dict(scene()["bforge_wind"]), "unity_fbx": fbx, "unity_manifest": manifest}
 scene().frame_set(F0)
