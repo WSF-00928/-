@@ -68,6 +68,17 @@ def material_info(m) -> dict:
         info["emission"] = [_lin_to_srgb(c) for c in ec[:3]]
         info["emission_strength"] = float(val(emis, "Strength", 1.0))
         info["role"] = "emissive"
+    if bsdf is not None:                      # Principled 자체 발광 (보스 약점 등)
+        es = val(bsdf, "Emission Strength", 0.0)
+        if isinstance(es, float) and es > 0:
+            ec = val(bsdf, "Emission Color", [0, 0, 0, 1])
+            info["emission"] = [_lin_to_srgb(c) for c in ec[:3]]
+            info["emission_strength"] = es
+    if "bforge_tex" in m:                     # unity.bake_textures 결과 (FBX 폴더 기준 파일명)
+        t = m["bforge_tex"]
+        info.update({k: str(t[k]) for k in t.keys()})
+        info["base_color"] = [1.0, 1.0, 1.0, 1.0]
+        info["emission_strength"] = float(m.get("bforge_emission_strength", 0.0))
     if "bforge_color" in m:                   # 셰이더 내부에서 연결된 원색(스타킹 등)
         info["base_color"] = [_lin_to_srgb(c) for c in m["bforge_color"]] + [1.0]
     if "bforge_denier" in m:                  # 스타킹/타이츠: 명목 피복률을 알파로 (시어 → 반투명)
@@ -113,7 +124,13 @@ def write_manifest(fbx_path: str, armature, extra: dict | None = None) -> str:
         meshes.append({"name": o.name, "materials": names, "cloth": _cloth_info(o),
                        "hidden": bool(o.hide_render)})
     sc = bpy.context.scene
-    data = {"version": 1, "fbx": os.path.basename(fbx_path), "fps": sc.render.fps,
+    human = "Hips" in armature.data.bones
+    clips = armature.get("bforge_clips")
+    clips = clips.to_dict() if hasattr(clips, "to_dict") else (clips or {})
+    data = {"version": 2, "fbx": os.path.basename(fbx_path), "fps": sc.render.fps,
+            "rig": "humanoid" if human else "generic", "root_bone": "root",
+            "clips": [{"name": k, "seconds": v["seconds"], "loop": bool(v.get("loop")), "speed_mps": v.get("speed_mps", 0.0),
+                       "windup_s": v.get("windup_s", 0.0), "hit_frame": v.get("hit_frame", 0)} for k, v in clips.items()],
             "frames": [sc.frame_start, sc.frame_end], "materials": list(mats.values()), "meshes": meshes,
             "coordinate_note": "Blender (x,y,z) -> Unity (-x, z, -y)"}
     w = sc.get("bforge_wind")
@@ -139,7 +156,8 @@ def install_kit(unity_project: str, fbx: str | None = None) -> dict:
     import shutil
     kit = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "unity")
     done = {}
-    for sub, names in (("Runtime", ("BforgeTearSwap.cs", "BforgeWind.cs", "BforgeFollowCamera.cs")), ("Editor", ("BforgeKit.cs",))):
+    for sub, names in (("Runtime", ("BforgeTearSwap.cs", "BforgeWind.cs", "BforgeFollowCamera.cs", "BforgeStateDemo.cs")),
+                       ("Editor", ("BforgeKit.cs",))):
         dst = os.path.join(unity_project, "Assets", "Bforge", sub)
         os.makedirs(dst, exist_ok=True)
         for n in names:
@@ -150,7 +168,33 @@ def install_kit(unity_project: str, fbx: str | None = None) -> dict:
     if fbx:
         dst = os.path.join(unity_project, "Assets", "Bforge", "Characters")
         os.makedirs(dst, exist_ok=True)
-        for src in (fbx, os.path.splitext(fbx)[0] + ".bforge.json"):
+        man = os.path.splitext(fbx)[0] + ".bforge.json"
+        extra = []
+        if os.path.exists(man):                 # 매니페스트가 참조하는 텍스처도 함께 복사
+            with open(man, encoding="utf-8") as f:
+                md = json.load(f)
+            for mt in md.get("materials", []):
+                extra += [mt[k] for k in ("tex_albedo", "tex_normal", "tex_metal_smooth", "tex_emission") if mt.get(k)]
+        for src in [fbx, man] + [os.path.join(os.path.dirname(fbx), x) for x in extra]:
             shutil.copyfile(src, os.path.join(dst, os.path.basename(src)))
             done[os.path.basename(src)] = os.path.join(dst, os.path.basename(src))
+    return done
+
+
+def install_terrain(unity_project: str, terrain_manifest: str) -> dict:
+    """terrain.export_unity 결과(<name>.bforge_terrain.json + RAW/PNG/CSV/소품 FBX)를 Assets/Bforge/Terrains/<name>/src 로 복사.
+    이후 배치: -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildTerrain -bforgeTerrain <복사된 json 경로>
+    [-bforgePrefab Assets/Bforge/Prefabs/<보스>.prefab]  → TerrainData + <name>_Arena.unity + 보고서."""
+    import shutil
+    with open(terrain_manifest, encoding="utf-8") as f:
+        m = json.load(f)
+    src = os.path.dirname(terrain_manifest)
+    dst = os.path.join(unity_project, "Assets", "Bforge", "Terrains", m["name"], "src")
+    os.makedirs(dst, exist_ok=True)
+    done = {}
+    for fn in [os.path.basename(terrain_manifest), m["heightmap"], m["splatmap"], m.get("trees_csv"), m.get("tree_mesh")]:
+        if fn:
+            shutil.copyfile(os.path.join(src, fn), os.path.join(dst, fn))
+            done[fn] = os.path.join(dst, fn)
+    done["assets_manifest"] = f"Assets/Bforge/Terrains/{m['name']}/src/{os.path.basename(terrain_manifest)}"
     return done

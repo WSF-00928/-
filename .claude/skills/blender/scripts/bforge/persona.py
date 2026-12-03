@@ -1,0 +1,220 @@
+"""페르소나 → 디자인 스펙(측정 목표) → 결과 검사.
+
+페르소나(사람이 쓰는 성격 설명)를 게임 아트 관례로 '측정 가능한 목표'로 바꾼다:
+  형태 언어(원·사각·삼각) → 실루엣 종횡비·상체 비중, 원소/성격 → 60-30-10 팔레트·명도 대비·약점 발광색,
+  체급 → 키(m), 역할 → 공격 예비동작(텔레그래프) 시간·이동 속도, 서식지 → 지형 팔레트·고저차·식생 밀도.
+
+    p = {"name": "Magmaw", "kind": "boss", "body": "quadruped", "role": "brute", "element": "fire",
+         "traits": ["ancient", "wrathful"], "scale": 2.2, "habitat": "volcano"}
+    spec = persona.design(p)            # spec["targets"], spec["palette"], spec["rules"]
+    ...빌드...
+    rep = persona.check(spec, [root], snapshot="out/front.png", clips=CLIPS)   # PASS/FAIL 표
+"""
+from __future__ import annotations
+
+import colorsys
+
+PLAYER_H = 1.8
+
+# 형태 언어: 원(친근·온화) / 사각(안정·방어·오래됨) / 삼각(공격·교활·민첩)
+SHAPE_OF = {"friendly": "circle", "calm": "circle", "playful": "circle", "gentle": "circle", "cute": "circle",
+            "stoic": "square", "ancient": "square", "noble": "square", "stubborn": "square", "guardian": "square",
+            "wrathful": "triangle", "cunning": "triangle", "cruel": "triangle", "feral": "triangle",
+            "aggressive": "triangle", "corrupted": "triangle", "proud": "triangle"}
+ROLE_SHAPE = {"tank": "square", "guardian": "square", "brute": "square", "agile": "triangle", "assassin": "triangle",
+              "caster": "triangle", "support": "circle", "summoner": "circle"}
+
+# 원소 → 기본 색상(H°)·채도·명도, 강조(약점 발광)
+ELEMENT = {"fire": (12, 0.75, 0.30, "#ffb020"), "ice": (200, 0.35, 0.80, "#7fe8ff"), "poison": (95, 0.55, 0.35, "#c6ff3a"),
+           "shadow": (265, 0.35, 0.18, "#b05cff"), "nature": (110, 0.45, 0.35, "#ffe066"),
+           "lightning": (220, 0.55, 0.30, "#9ad8ff"), "earth": (30, 0.35, 0.35, "#ff8a3a"),
+           "water": (195, 0.55, 0.40, "#bff6ff"), "holy": (45, 0.25, 0.85, "#fff2b0"), "none": (25, 0.15, 0.45, "#e8e8e8")}
+
+# 역할 → 텔레그래프(공격 예비동작, s)·회복(s)·이동 속도(체급 1 기준 m/s)
+ROLE_TEMPO = {"brute": ((0.8, 1.3), (0.6, 1.2), 1.4), "tank": ((0.9, 1.5), (0.8, 1.4), 1.0),
+              "agile": ((0.25, 0.45), (0.2, 0.4), 4.0), "assassin": ((0.2, 0.4), (0.2, 0.4), 4.5),
+              "caster": ((0.6, 1.0), (0.4, 0.8), 1.6), "guardian": ((0.8, 1.2), (0.6, 1.0), 1.2),
+              "support": ((0.5, 0.9), (0.4, 0.8), 2.0), "summoner": ((0.7, 1.1), (0.5, 0.9), 1.5)}
+
+# 서식지 → 지형 (팔레트, 고저차 m, 식생 밀도/100 m², 거칠기)
+HABITAT = {"volcano": (["#2a2522", "#4a3a33", "#7a3a1c", "#ff6a1a"], 18, 0.2, 0.75),
+           "forest": (["#3d4a2a", "#5a6b35", "#6e5638", "#8a9a5b"], 10, 6.0, 0.5),
+           "snow": (["#e8eef2", "#b9c6cf", "#6f7f8a", "#3f4a52"], 22, 0.8, 0.35),
+           "desert": (["#d9b98a", "#c49a62", "#9a6f44", "#6b4a30"], 8, 0.1, 0.3),
+           "swamp": (["#2f3a2a", "#465238", "#3a3326", "#6a7a4a"], 3, 4.0, 0.6),
+           "ruins": (["#6f6a62", "#8a847a", "#4f4b45", "#5a6b45"], 6, 1.5, 0.55),
+           "cave": (["#2b2a2e", "#45434a", "#5f5a55", "#3a4a5a"], 12, 0.3, 0.7)}
+
+
+def _hsv_hex(h, s, v) -> str:
+    r, g, b = colorsys.hsv_to_rgb((h % 360) / 360, max(0, min(1, s)), max(0, min(1, v)))
+    return "#%02x%02x%02x" % tuple(int(round(c * 255)) for c in (r, g, b))
+
+
+def _ref_palette(ra: dict):
+    """레퍼런스 팔레트 → (primary, secondary, accent). accent = 밝고 채도 높은 소면적 색 (없으면 None)."""
+    import math
+    pal = ra["palette"]
+    chroma = lambda c: math.hypot(c["lab"][1], c["lab"][2])  # noqa: E731
+    acc = max((c for c in pal if c["lab"][0] > 55 and chroma(c) > 35), key=lambda c: chroma(c) * c["lab"][0], default=None)
+    body = [c for c in pal if c is not acc]
+    prim = body[0]
+    dist = lambda a, b: math.dist(a["lab"], b["lab"])  # noqa: E731
+    sec = max(body[1:], key=lambda c: dist(c, prim) * (c["share"] ** 0.3), default=prim)
+    return prim, sec, acc
+
+
+def design(p: dict, reference: dict | None = None) -> dict:
+    """페르소나 dict → 스펙. 모든 결정에 근거(rule)를 함께 기록해 보고에 사용.
+    reference: ref.analyze(정면 사진) 결과 — 주어지면 **사진이 우선**: 팔레트는 사진 색을 60-30-10 역할에 배정,
+    실루엣 목표가 사진 실측과 어긋나면 사진 값 ±8 % 로 대체 (페르소나 규칙은 사진에 없는 결정에만 적용).
+    절대 크기(체급)·동작 템포·지형은 페르소나가 결정 (사진에서 알 수 없음)."""
+    traits = [t.lower() for t in p.get("traits", [])]
+    role = p.get("role", "brute")
+    kind = p.get("kind", "boss")
+    rules = []
+    votes = [SHAPE_OF[t] for t in traits if t in SHAPE_OF] + [ROLE_SHAPE.get(role, "square")] * 2
+    shape = max(("square", "triangle", "circle"), key=votes.count)
+    rules.append(f"형태 언어 = {shape} (성격 {traits} + 역할 {role} 다수결)")
+
+    scale = float(p.get("scale", 2.5 if kind == "boss" else 1.0))
+    body = p.get("body", "biped")
+    height = PLAYER_H * scale * (0.55 if body == "quadruped" else 0.35 if body in ("serpent", "hexapod") else 1.0)
+    rules.append(f"체급 {scale}× 플레이어 → 높이 {height:.2f} m ({body} 보정)")
+
+    # 실루엣 목표 (정면 정사영): 사각=넓고 안정, 삼각=상체 비중↑(위협)·뾰족, 원=둥글고 균형
+    sil = {"square": {"aspect": (0.85, 1.6), "top_heavy": (1.0, 1.5)},
+           "triangle": {"aspect": (0.6, 1.4), "top_heavy": (1.15, 2.2)},
+           "circle": {"aspect": (0.75, 1.3), "top_heavy": (0.8, 1.2)}}[shape]
+    if body == "quadruped":
+        sil = {**sil, "aspect": (sil["aspect"][0], round(sil["aspect"][1] * 1.4, 2))}
+    rules.append(f"정면 실루엣 종횡비 {sil['aspect']}, 상체/하체 폭비 {sil['top_heavy']}")
+
+    h, s, v, accent = ELEMENT.get(p.get("element", "none"), ELEMENT["none"])
+    if "ancient" in traits:
+        s *= 0.75; rules.append("ancient → 채도 ×0.75 (풍화)")
+    if "corrupted" in traits:
+        s *= 0.6; accent = "#b05cff"; rules.append("corrupted → 채도 ×0.6, 강조색 보라")
+    if "wrathful" in traits or kind == "boss":
+        v *= 0.85; rules.append("wrathful/보스 → 몸체 명도 ↓ (발광 약점 대비 확보)")
+    primary = _hsv_hex(h, s * 0.55, v * 0.9)        # 60%: 몸체 (저채도)
+    secondary = _hsv_hex(h + 18, s, v * 1.35)        # 30%: 갑각·장식
+    palette = [{"role": "primary", "hex": primary, "share": 0.6},
+               {"role": "secondary", "hex": secondary, "share": 0.3},
+               {"role": "accent", "hex": accent, "share": 0.1, "emissive": kind == "boss"}]
+    rules.append(f"60-30-10 팔레트 {primary}/{secondary}/{accent} — 강조색은 약점·텔레그래프에만 (가독성)")
+
+    tele, rec, spd = ROLE_TEMPO.get(role, ROLE_TEMPO["brute"])
+    if "agile" in traits or "feral" in traits:
+        tele = (tele[0] * 0.8, tele[1] * 0.8)
+    clips = {"idle": {"loop": True}, "move": {"loop": True, "speed_mps": round(spd * scale ** 0.5, 2)},
+             "attack": {"windup_s": tele, "recover_s": rec}, "roar": {"duration_s": (1.2, 2.5)},
+             "hit": {"duration_s": (0.25, 0.6)}, "death": {"duration_s": (1.5, 3.5)}}
+    rules.append(f"역할 {role} → 공격 예비동작 {tele[0]:.2f}–{tele[1]:.2f}s, 이동 {clips['move']['speed_mps']} m/s (체급^0.5)")
+
+    if reference is not None:
+        import numpy as np
+        prim, sec, acc = _ref_palette(reference)
+        palette = [{"role": "primary", "hex": prim["hex"], "share": 0.6},
+                   {"role": "secondary", "hex": sec["hex"], "share": 0.3},
+                   {"role": "accent", "hex": acc["hex"] if acc else accent, "share": 0.1, "emissive": kind == "boss"}]
+        rules.append(f"레퍼런스 우선 팔레트: {prim['hex']}({prim['share']:.0%}) / {sec['hex']} / "
+                     f"{acc['hex'] if acc else accent + '(페르소나)'}")
+        pr = np.array(reference["profile"])
+        th = float(pr[:32].mean() / max(1e-6, pr[32:].mean()))
+        for key, val in (("aspect", reference["aspect"]), ("top_heavy", th)):
+            lo, hi = sil[key]
+            if not (lo <= val <= hi):
+                sil = {**sil, key: (round(val * 0.92, 3), round(val * 1.08, 3))}
+                rules.append(f"레퍼런스 우선 실루엣 {key}: 사진 {val:.2f} 가 형태 언어 기본값 {lo}–{hi} 밖 → 목표 {sil[key]}")
+    spec = {"persona": p, "shape": shape, "palette": palette, "rules": rules, "clips": clips,
+            "targets": {"height_m": (round(height * 0.9, 2), round(height * 1.1, 2)), "silhouette": sil,
+                        "accent_share": (0.01, 0.15), "value_contrast": 25.0}}
+    if p.get("habitat"):
+        pal, relief, veg, rough = HABITAT.get(p["habitat"], HABITAT["ruins"])
+        spec["terrain"] = {"palette": pal, "relief_m": relief, "vegetation_per_100m2": veg, "roughness": rough,
+                           "arena_radius_m": round(max(12.0, height * 6), 1)}
+        rules.append(f"서식지 {p['habitat']} → 지형 고저차 {relief} m, 식생 {veg}/100 m², 아레나 반경 {spec['terrain']['arena_radius_m']} m")
+    return spec
+
+
+# ------------------------------------------------------------------ 검사
+def check(spec: dict, objs=None, snapshot: str | None = None, clips: dict | None = None, terrain: dict | None = None) -> dict:
+    """스펙 목표 대비 측정. objs: 루트 오브젝트들 (자식 포함 메쉬 AABB), snapshot: ref.snapshot 정면 렌더 경로,
+    clips: {"attack": {"windup_s": 0.9, ...}, ...} 실제 만든 값, terrain: terrain.stats() 결과."""
+    rows = []
+
+    def row(name, ok, detail):
+        rows.append({"check": name, "pass": bool(ok), "detail": detail})
+    t = spec["targets"]
+    if objs:
+        from mathutils import Vector
+        import bpy
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        zs = []
+        for o in objs:
+            for x in [o, *o.children_recursive]:
+                if x.type == "MESH" and not x.hide_render:
+                    e = x.evaluated_get(dg)
+                    zs += [(e.matrix_world @ Vector(c)).z for c in e.bound_box]
+        hgt = max(zs) - min(zs) if zs else 0
+        lo, hi = t["height_m"]
+        row("체급(높이)", lo <= hgt <= hi, f"{hgt:.2f} m (목표 {lo}–{hi})")
+    if snapshot:
+        from . import ref
+        import numpy as np
+        a = ref.analyze(snapshot)
+        lo, hi = t["silhouette"]["aspect"]
+        row("실루엣 종횡비", lo <= a["aspect"] <= hi, f"{a['aspect']} (목표 {lo}–{hi}, 형태 {spec['shape']})")
+        pr = np.array(a["profile"])
+        th = float(pr[:32].mean() / max(1e-6, pr[32:].mean()))
+        lo, hi = t["silhouette"]["top_heavy"]
+        row("상체 비중", lo <= th <= hi, f"{th:.2f} (목표 {lo}–{hi})")
+        px = ref.load(snapshot)
+        m = ref.mask(px)
+        L = ref.lab(px[..., :3][m])
+        for c in spec["palette"]:
+            tgt = ref.lab(np.array([[int(c["hex"][i:i + 2], 16) / 255 for i in (1, 3, 5)]]))[0]
+            share = float((np.linalg.norm(L - tgt, axis=1) < 18).mean())
+            if c["role"] == "accent":
+                lo, hi = t["accent_share"]
+                row("강조색 비중(약점)", lo <= share <= hi, f"{c['hex']} {share:.1%} (목표 {lo:.0%}–{hi:.0%})")
+            else:
+                row(f"{c['role']} 색 존재", share >= c["share"] * 0.25, f"{c['hex']} {share:.1%} (목표 ≥ {c['share'] * 0.25:.0%})")
+        lum = L[:, 0]
+        contrast = float(np.percentile(lum, 97) - np.median(lum))
+        row("명도 대비(약점 가독성)", contrast >= t["value_contrast"], f"{contrast:.0f} L* (목표 ≥ {t['value_contrast']:.0f})")
+    if clips:
+        for name, want in spec["clips"].items():
+            got = clips.get(name)
+            if got is None:
+                row(f"클립 {name}", False, "없음")
+                continue
+            for key, rng in want.items():
+                if isinstance(rng, tuple) and key in got:
+                    row(f"클립 {name}.{key}", rng[0] - 1e-6 <= got[key] <= rng[1] + 1e-6, f"{got[key]:.2f} (목표 {rng[0]:.2f}–{rng[1]:.2f})")
+                elif key == "speed_mps" and key in got:
+                    row(f"클립 {name}.speed", abs(got[key] - rng) <= rng * 0.2, f"{got[key]:.2f} m/s (목표 {rng} ±20%)")
+            if not any(isinstance(v, tuple) or k == "speed_mps" for k, v in want.items()):
+                row(f"클립 {name}", True, "있음")
+    if terrain and "terrain" in spec:
+        st = spec["terrain"]
+        rel = terrain.get("relief_m", 0)
+        row("지형 고저차", st["relief_m"] * 0.6 <= rel <= st["relief_m"] * 1.4, f"{rel:.1f} m (목표 {st['relief_m']} ±40%)")
+        veg = terrain.get("vegetation_per_100m2")
+        if veg is not None:
+            row("식생 밀도", st["vegetation_per_100m2"] * 0.5 <= veg <= st["vegetation_per_100m2"] * 1.5 + 0.05,
+                f"{veg:.2f}/100 m² (목표 {st['vegetation_per_100m2']} ±50%)")
+        ar = terrain.get("arena_flat_radius_m")
+        if ar is not None:
+            row("아레나 평탄 반경", ar >= st["arena_radius_m"] * 0.9, f"{ar:.1f} m (목표 ≥ {st['arena_radius_m']})")
+    fails = [r for r in rows if not r["pass"]]
+    return {"rows": rows, "all_pass": not fails, "failed": [r["check"] for r in fails]}
+
+
+def table(rep: dict) -> str:
+    """보고용 마크다운 표."""
+    lines = ["| 결과 | 항목 | 측정 |", "|---|---|---|"]
+    lines += [f"| {'PASS' if r['pass'] else 'FAIL'} | {r['check']} | {r['detail']} |" for r in rep["rows"]]
+    return "\n".join(lines)

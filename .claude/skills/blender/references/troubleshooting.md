@@ -65,3 +65,12 @@
 | 배치에서 "Cannot create a new scene additively with an untitled scene unsaved" | 배치 모드는 항상 Untitled 씬으로 시작 | 데모 씬 생성 시 Untitled 면 Single 모드(에디터에선 저장 여부 먼저 확인) (수정됨) |
 | Unity 에서 캐릭터가 화면 밖으로 걸어 나감 | 루트 모션 걷기는 계속 전진 | 데모 씬의 `BforgeFollowCamera` (정면 3.4 m 추적) |
 | Unity 찢어짐 교체가 2프레임 늦음 | 교체 시각을 `frame / fps` 로 계산 (클립 0초 = 시작 프레임) | `(frame - F0) / fps` |
+| Generic 보스가 Unity 에서 걷기 대신 땅으로 꺼짐 (커브 검사는 PASS) | `root` 본이 +Y 로 누워 Unity 에서 −90° X 회전 → 루트모션이 회전된 축으로 적용 | root 본 +Z (위) 방향 + 검증기에 **실제 Animator 재생 변위** 검사 추가 |
+| Generic 클립의 `averageSpeed` 가 항상 0 | Unity 는 Generic 클립에 averageSpeed 를 채우지 않음 | 모션 노드 커브(MotionT.*) 로 속도 계산 |
+| Generic 아바타 없음 → 루트모션 0 | `_Generic` 임포트에 avatarSetup 미지정 | 후처리기가 `CreateFromThisModel` 지정 |
+| 아마추어 이름이 `<Name>.001` | 몸 메쉬를 아마추어와 같은 이름으로 먼저 만듦 | 메쉬 이름을 다르게 (`<Name>Body`) |
+| 공격할 때마다 보스가 ~0.3 m 씩 전진 | 액션 클립의 root 내딛기 복귀 구간을 상태 전이 블렌드가 잘라냄 | 액션은 제자리(골반으로 내딛기), 검증기 "stays in place ≤ 5 cm" |
+| 아레나에서 보스가 조금씩 앞으로 밀림 | 데모가 moveSeconds=0 인데도 Speed=1 을 한 프레임 설정 → idle→move 블렌드 | `BforgeStateDemo` 가 moveSeconds ≤ 0 이면 move 단계 생략 |
+| Unity 지형이 1층 100 % | (1) PNG 알파에 가중치 → a=0 픽셀 RGB 0 저장 (2) TerrainData 를 알파맵 설정 후 CreateAsset → 알파맵 유실 | 스플랫 RAW RGBA8 + TerrainData 먼저 CreateAsset, 검증기 "층 비율 Blender 일치" |
+| 새로 만든 오브젝트 join/선택 시 `NoneType.select_set` | 링크 직후 view_layer 미동기 | `core.select_only` 가 view_layer.update 후 None 건너뜀 |
+| 레퍼런스 PNG 가 위아래 뒤집힘 | `ref.save` 는 위 행부터 받아 Blender 순서로 뒤집어 기록 | 위 행부터 그대로 전달 (추가 `[::-1]` 금지) |

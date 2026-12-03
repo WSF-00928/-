@@ -7,7 +7,8 @@ description: >-
   물리(천·탄성체·강체·밀착 의상), Geometry Nodes 산포, 렌더/익스포트까지 bpy 코드로 구현하고
   프리뷰 렌더 + 씬 리포트로 요구사항 일치를 검증한다. 현실 물리 디테일: 생체역학 보행/달리기/점프,
   스타킹 연신·찢어짐·올 나감, 파동방정식 수면·흐름, 풍속/풍향/돌풍, 연소 화학·불꽃 반응·화재 확산,
-  Unity 익스포트(LOD·콜라이더·Humanoid).
+  Unity 익스포트(LOD·콜라이더·Humanoid/Generic 멀티클립·텍스처 베이크·Terrain).
+  레퍼런스 사진 + 페르소나 → 측정 일치(팔레트·실루엣·체급·템포·지형) 보스/몬스터/아레나 생성.
   "블렌더", "Blender", "3D", "bpy", "모델링", "애니메이션", "이펙트", "렌더" 요청에 사용.
 ---
 
@@ -47,7 +48,8 @@ python SKILL_DIR/scripts/forge.py doctor
 ## 2. 빌드 스크립트 작성
 
 프로젝트 안 `blender/<작업명>.py` 에 작성. 러너가 자동 주입: `bpy, math, random, Vector, Euler, Matrix`,
-`from bforge import *` (모듈 `core geo mat anim light fx phys rig render report compat` + `get reset set_frames parent ...`).
+`from bforge import *` (모듈 `core geo mat anim light fx phys rig render report compat ref persona creature terrain unity unity_kit`
++ `get reset set_frames parent ...`).
 러너가 실행 전 `reset()` 으로 빈 씬을 만든다 (`--keep` 으로 생략).
 
 ```python
@@ -150,6 +152,45 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 4. 가능하면 에디터(unity-mcp)에서 데모 씬을 열고 Play → Game 뷰 캡처로 걷기·천 흔들림·교체·바람 방향 육안 확인.
    찢어짐은 한 번 찢어지면 루프가 돌아도 유지된다 (원단이 다시 붙지 않음).
 
+### 5-2. 사진 + 페르소나 → 일치 검증된 보스·몬스터·아레나 (Unity 까지)
+
+"이 사진/컨셉 아트처럼", "이런 성격의 보스" 처럼 **레퍼런스 이미지·페르소나**가 주어지면 감으로 만들지 말고
+측정 목표 → 자동 보정 → 검사표로 일치를 증명한다. 전체 예: `blender/magmaw_boss.py` (+ 입력 `docs/reference/`).
+
+| 결정 | 출처 | 모듈 |
+|---|---|---|
+| 팔레트(60-30-10)·정면 실루엣(종횡비·상하 폭비) | **사진 우선** (없으면 페르소나 형태 언어) | `ref.analyze` → `persona.design(p, reference=)` |
+| 체급(높이 m)·동작 템포(예비동작/회복 s)·이동 속도 | 페르소나 (사진엔 절대 크기·시간이 없음) | `persona.design` |
+| 지형 고저차·식생 밀도·아레나 반경·지형 팔레트 | 페르소나 서식지 | `persona.design()["terrain"]` |
+
+1. 입력: 정면 사진(단색/투명 배경 권장) + 페르소나 JSON
+   `{"name","kind":"boss|elite|minion","body":"quadruped|biped","role":"brute|...","element","traits":[...],"scale","habitat"}`.
+   사진이 없으면 사용자에게 받거나, 대체 컨셉을 만들 땐 파일명에 `_TEST` 를 붙이고 보고에 "대체 레퍼런스"라고 명시.
+2. `spec = persona.design(P, reference=ref.analyze(photo))` → `spec["rules"]` (모든 결정의 근거) 를 사용자에게 공유.
+3. 형태를 **파라미터 함수**로 만들고 `ref.snapshot([obj], png, view="front")` → `ref.compare(ref_a, png)` 점수로
+   좌표 하강 (몇 개 파라미터 × ±15 % → ±7 %). 통과 기준: ΔE ≤ 12, IoU ≥ 0.75, 행 프로파일 ≤ 0.08, 종횡비 ≤ 0.10.
+   색이 남으면 `ref.color_gains(ref_a, png, [primary, secondary])` 배율을 재질 색에 곱해 1~3회 반복.
+   그 뒤 균일 스케일로 체급 높이에 맞춤 (비율 유지).
+4. 리그·클립: `creature.quadruped(...)` + `rig.skin(body, arm, "distance")` + `creature.all_clips(arm, spec["clips"])`
+   (idle/move/attack/roar/hit/death, 발 미끄럼 0 설계·측정). `persona.check(spec, [arm], snapshot=, clips=)` 가 전부 PASS 여야 함.
+   **몸 메쉬 이름 ≠ 아마추어 이름** (같으면 아마추어가 `.001` 이 되어 FBX 노드명이 바뀜).
+5. `unity.bake_textures([body], OUT_U)` (albedo·normal·metal/smooth·emission PNG) → `unity.export(..., rig_mode="baked")`
+   → 클립이 2개 이상인 비휴머노이드는 **`<Name>_Generic.fbx`** (클립당 FBX 테이크) → `unity_kit.write_manifest(fbx, arm)` (v2: rig·clips).
+6. 지형: `t = terrain.generate(name, size, relief=spec["terrain"]["relief_m"], style="volcanic|alpine|dunes|hills",
+   arena_radius=..., palette=...)`, `terrain.scatter(t, "rock|tree|spire", per_100m2=...)`, `persona.check(spec, terrain=terrain.stats(t))`,
+   `terrain.export_unity(t, OUT_U)` (RAW 16bit 높이·RAW RGBA8 스플랫·소품 FBX·CSV·`<name>.bforge_terrain.json`).
+7. Unity: `unity_kit.install_kit(proj, fbx)` + `unity_kit.install_terrain(proj, terrain_json)` → Unity 닫고 배치 2회:
+   ```
+   ... -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildAndValidate -bforgeFbx Assets/Bforge/Characters/<Name>_Generic.fbx
+   ... -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildTerrain -bforgeTerrain Assets/Bforge/Terrains/<T>/src/<T>.bforge_terrain.json
+                                                                    -bforgePrefab Assets/Bforge/Prefabs/<Name>.prefab
+   ```
+   보스 보고서: Generic 아바타·루트모션 노드·클립별 길이/루프·Animator 상태(Speed/Attack/Roar/Hit/Dead)·
+   **실제 Animator 재생 변위**(이동 클립 속도·+Z, 액션 클립 제자리 ≤ 5 cm)·텍스처. 지형 보고서: 해상도·크기·고저차·
+   레이어·스플랫 합 1·**층 비율 Blender 일치**·소품 수·아레나 씬 `<T>_Arena.unity` (보스 + `BforgeStateDemo`).
+8. 아레나 씬 Play → idle→attack→roar→hit 순환·위치 고정 확인 (unity-mcp 캡처).
+   한계: Unity Terrain 레이어엔 발광이 없어 용암 빛은 밝은 레이어 색으로 근사 (필요 시 발광 데칼/파티클 추가).
+
 ## 레퍼런스 (필요한 것만 열람)
 
 | 파일 | 내용 |
@@ -166,5 +207,6 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 
 예제: `stocking_leg`, `stocking_tear`(연신·찢어짐), `gait_walk_run`(생체역학 보행), `water_ripples`(파동 시뮬),
 `flame_chemistry`(불꽃 반응), `wildfire_spread`(화재 확산), `wind_storm`(바람), `fx_campfire`, `fx_showcase`,
-`physics_playground`, `character_walk` — 모두 `examples/`.
-전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (130 checks, Unity FBX 왕복 위치 검사 포함).
+`physics_playground`, `character_walk` — 모두 `examples/`. 사진+페르소나 보스·아레나: 프로젝트 `blender/magmaw_boss.py`.
+CLI 보조: `forge.py ref analyze <사진>` / `forge.py ref compare <사진> <렌더>` (팔레트·실루엣 수치 + diff 이미지).
+전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (136 checks, Unity FBX 왕복·Generic 멀티클립·텍스처 베이크·지형 포함).

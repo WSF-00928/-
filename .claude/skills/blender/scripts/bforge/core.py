@@ -132,8 +132,10 @@ def shade_smooth(obj, angle: float | None = 30.0) -> None:
 
 def select_only(objs: Iterable[bpy.types.Object]) -> None:
     objs = list(objs)
+    bpy.context.view_layer.update()      # 방금 링크한 오브젝트의 베이스 동기화 (미동기 시 목록에 None 이 섞임)
     for o in bpy.context.view_layer.objects:
-        o.select_set(o in objs)
+        if o is not None:
+            o.select_set(o in objs)
     if objs:
         bpy.context.view_layer.objects.active = objs[0]
 

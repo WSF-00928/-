@@ -199,6 +199,94 @@ def _variant():  # bake_variant: REST 포즈로 구워 웨이트·Armature·부�
     assert a.data.pose_position == "POSE"
     bpy.data.batch_remove([leg, v])
 t("unity.bake_variant", _variant)
+
+# ---- 레퍼런스 사진 + 페르소나 파이프라인 (ref / persona / creature / bake_textures / 멀티클립 Generic / terrain)
+import numpy as np
+TMP = os.path.join(bpy.app.tempdir or "/tmp", "bf_selftest")
+os.makedirs(TMP, exist_ok=True)
+
+def _ref():
+    img = np.ones((96, 96, 3), np.float32) * 0.85
+    img[20:90, 25:70] = (0.2, 0.15, 0.12)
+    img[40:50, 40:55] = (1.0, 0.65, 0.17)
+    a = ref.save(os.path.join(TMP, "r.png"), img)
+    same = ref.compare(a, a)
+    assert same["score"] > 0.99 and same["all_pass"], same["metrics"]
+    img2 = img.copy(); img2[20:90, 25:70] = (0.2, 0.5, 0.9)
+    b = ref.save(os.path.join(TMP, "r2.png"), img2)
+    c = ref.compare(a, b)
+    assert not c["pass"]["palette_de"], c["metrics"]                 # 색 변경 검출
+    img3 = img.copy(); img3[20:90, 25:70] = (0.3, 0.22, 0.18)          # 몸체가 사진보다 밝게 렌더된 경우
+    g = ref.color_gains(a, ref.save(os.path.join(TMP, "r3.png"), img3), ["#33261f"])["#33261f"]["gain"]
+    assert all(0.4 < k < 0.95 for k in g), g                         # 어둡게 하는 배율
+t("ref.compare+color_gains", _ref)
+
+P = {"name": "T", "kind": "boss", "body": "quadruped", "role": "brute", "element": "fire",
+     "traits": ["ancient", "wrathful"], "scale": 2.0, "habitat": "volcano"}
+def _persona():
+    sp = persona.design(P)
+    assert sp["shape"] == "square" and len(sp["palette"]) == 3 and sp["clips"]["attack"]["windup_s"]
+    ra = ref.analyze(os.path.join(TMP, "r.png"))
+    sr = persona.design(P, reference=ra)                             # 사진 우선 팔레트
+    assert sr["palette"][2]["hex"] != sp["palette"][2]["hex"] or "레퍼런스" in " ".join(sr["rules"])
+t("persona.design(+reference)", _persona)
+
+def _creature():
+    arm = creature.quadruped("STBeast", shoulder_h=1.0, body_len=1.6, width=0.8, loc=(0, 40, 0))
+    rb = arm.data.bones["root"]
+    assert (rb.tail_local - rb.head_local).normalized().z > 0.99   # root 는 +Z (Unity Generic 루트모션 축)
+    clips = creature.all_clips(arm, persona.design(P)["clips"])
+    assert {"idle", "move", "attack", "roar", "hit", "death"} <= set(clips)
+    assert clips["move"]["foot_slide_m"] <= 0.03, clips["move"]["foot_slide_m"]
+    rep = persona.check(persona.design(P), clips=clips)
+    assert all(r["pass"] for r in rep["rows"] if "클립" in r["check"]), persona.table(rep)
+    body = geo.cube("STBeastBody", size=(0.8, 1.6, 0.6), loc=(0, 40, 0.9))
+    rig.skin(body, arm, "distance")
+    return arm, body
+_cr = {}
+t("creature.quadruped+clips", lambda: _cr.update(zip(("arm", "body"), _creature())))
+
+def _bake_tex():
+    body = _cr["body"]
+    m = mat.principled("STHot", "#402a20", roughness=0.6)
+    m.node_tree.nodes["Principled BSDF"].inputs["Emission Color"].default_value = (1, 0.5, 0.1, 1)
+    m.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 5.0
+    mat.assign(body, m)
+    tex = unity.bake_textures([body], TMP, size=64, margin=2)[body.name]
+    for k in ("tex_albedo", "tex_normal", "tex_metal_smooth", "tex_emission"):
+        assert os.path.exists(os.path.join(TMP, tex[k])), k
+    assert body.material_slots[0].material.get("bforge_tex")
+t("unity.bake_textures", _bake_tex)
+
+def _generic_export():
+    arm = _cr["arm"]
+    path = unity.export(os.path.join(TMP, "STBeast.fbx"), [arm], rig_mode="baked")
+    assert path.endswith("STBeast_Generic.fbx"), path
+    before = set(bpy.data.actions.keys())
+    objs0 = set(bpy.data.objects.keys())
+    bpy.ops.import_scene.fbx(filepath=path)
+    takes = [a for a in bpy.data.actions.keys() if a not in before]
+    assert len(takes) >= 6, takes                                     # 클립별 FBX 테이크
+    bpy.data.batch_remove([o for o in bpy.data.objects if o.name not in objs0])
+    man = unity_kit.write_manifest(path, arm)
+    import json
+    d = json.load(open(man, encoding="utf-8"))
+    assert d["rig"] == "generic" and len(d["clips"]) >= 6 and d["root_bone"] == "root"
+t("unity.export generic multi-clip", _generic_export)
+
+def _terrain():
+    tr = terrain.generate("STTerrain", size=40, res=65, relief=8, style="volcanic", seed=1, arena_radius=6)
+    terrain.scatter(tr, "rock", per_100m2=1.0, seed=2)
+    st = terrain.stats(tr)
+    assert abs(st["relief_m"] - 8) < 3.5 and st["arena_flat_radius_m"] >= 6 - 40 / 64 and st["props"] > 0, st
+    f = terrain.export_unity(tr, TMP)
+    import json
+    m = json.load(open(f["manifest"], encoding="utf-8"))
+    assert os.path.getsize(os.path.join(TMP, m["heightmap"])) == 65 * 65 * 2
+    raw = np.fromfile(os.path.join(TMP, m["splatmap"]), np.uint8).reshape(65, 65, 4) / 255
+    assert np.allclose(raw.mean((0, 1)), m["splat_share"], atol=0.01)   # 가중치 무손실 전달
+    assert abs(raw.sum(-1).mean() - 1) < 0.02
+t("terrain.generate+export_unity", _terrain)
 t("bake.all", lambda: phys.bake(1, 12))
 t("report.final", lambda: report.collect())
 

@@ -147,7 +147,8 @@ def cmd_run(args):
                     if ln.startswith("BFORGE_SUMMARY ")), None)
     noise = ("Fra:", "Saved:", " | ", "Time:", "Blender quit", "Read prefs", "Warning: ")
     user_out = [ln for ln in proc.stdout.splitlines()
-                if ln.strip() and not ln.startswith("BFORGE_SUMMARY") and not any(n in ln for n in noise)]
+                if ln.strip() and not ln.startswith("BFORGE_SUMMARY")
+                and (ln.lstrip().startswith("|") or not any(n in ln for n in noise))]   # 마크다운 표는 유지
     if user_out:
         print("\n".join(user_out[-60:]))
     if summary:
@@ -247,6 +248,27 @@ def cmd_install_addon(_):
     print(line.replace("BFORGE_ADDON_OK", "설치 완료:"), "→ Blender 실행 시 127.0.0.1:%d 브리지 자동 시작" % PORT)
 
 
+def cmd_ref(args):
+    """레퍼런스 사진 분석/비교 (Blender 의 numpy·이미지 로더 사용). 결과 JSON 출력 + out/ref.json."""
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if args.action == "analyze":
+        body = f"r = ref.public(ref.analyze({args.images[0]!r}))"
+    else:
+        if len(args.images) != 2:
+            raise SystemExit("compare: <사진> <렌더> 두 개 필요")
+        diff = str(out / "ref_diff.png")
+        body = f"r = ref.compare({args.images[0]!r}, {args.images[1]!r}, diff_path={diff!r})"
+    build = out / "_ref_build.py"
+    build.write_text("\n".join([
+        "import json", "from bforge import ref", body,
+        f"open({str(out / 'ref.json')!r}, 'w', encoding='utf-8').write(json.dumps(r, ensure_ascii=False, indent=1))",
+        "print('REF', json.dumps(r, ensure_ascii=False))", ""]), encoding="utf-8")
+    ns = argparse.Namespace(build=str(build), out=str(out), keep=False, no_preview=True, preview=None, engine="cycles",
+                            samples=16, pct=50, bake=False, anim=False, video=False, final=False, timeout=600)
+    cmd_run(ns)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -282,6 +304,11 @@ def main():
     sc.add_argument("path")
     sc.set_defaults(fn=cmd_screenshot)
     sub.add_parser("install-addon").set_defaults(fn=cmd_install_addon)
+    rf = sub.add_parser("ref", help="레퍼런스 사진 분석/비교: ref analyze <img> | ref compare <사진> <렌더>")
+    rf.add_argument("action", choices=["analyze", "compare"])
+    rf.add_argument("images", nargs="+")
+    rf.add_argument("-o", "--out", default="out/ref")
+    rf.set_defaults(fn=cmd_ref)
     op = sub.add_parser("open")
     op.add_argument("file", nargs="?")
     op.set_defaults(fn=cmd_open)

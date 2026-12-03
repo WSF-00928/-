@@ -17,14 +17,18 @@
   nodes   파이썬 연산자 → 노드 수식 빌더      garment 원단 늘어남·찢어짐·올 나감
   motion  생체역학 보행/달리기/점프/호흡      fire    연소 화학·화염 높이·맥동·확산(산불)
   wind    전역 풍속·풍향·돌풍 → 모든 시스템    water   파동방정식 시뮬·흐름·흡수·액체
-  unity   Unity 익스포트 (LOD·콜라이더·휴머노이드)
+  unity   Unity 익스포트 (LOD·콜라이더·휴머노이드·멀티 클립)
+  ── 레퍼런스·페르소나·게임 에셋 ──
+  ref     사진 ↔ 렌더 정량 비교            persona 페르소나 → 측정 가능한 디자인 스펙·검사
+  creature 사족 리그·접지 보행·액션 클립     terrain 지형 → Unity Terrain
 """
 from . import anim, compat, core, fx, geo, light, mat, phys, report, render, rig
 from . import fire, garment, motion, nodes, unity, unity_kit, water, wind
+from . import creature, persona, ref, terrain
 from .core import get, hex_color, link, collection, look_at, parent, reset, scene, set_frames, transform
 
 __all__ = ["anim", "compat", "core", "fx", "geo", "light", "mat", "phys", "report", "render", "rig",
-           "fire", "garment", "motion", "nodes", "unity", "unity_kit", "water", "wind",
+           "fire", "garment", "motion", "nodes", "unity", "unity_kit", "water", "wind", "creature", "persona", "ref", "terrain",
            "get", "hex_color", "link", "collection", "look_at", "parent", "reset", "scene", "set_frames",
            "transform"]
 __version__ = "2.0.0"

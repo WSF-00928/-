@@ -426,6 +426,11 @@ unity.export(path: str, objects=None, animation=True, apply_modifiers=True, huma
     #        본 부모 메쉬의 parent inverse 보존, IK→FK 굽기 + 오브젝트 이동을 Hips 로 옮겨 루트 모션 보존.
 unity.bake_variant(src, frame: int, name: str | None=None, armature=None, materials=None)
     # src 의 frame 상태(찢어짐 등)를 REST 포즈로 구운 스킨드 정적 메쉬 <src>_Torn (웨이트·Armature·부모 유지).
+unity.bake_textures(objs, out_dir: str, size=1024, margin=8, assign=True) -> dict
+    # 재질을 텍스처로 굽기 (UV 없으면 smart project): <obj>_albedo/normal(탄젠트)/ms(R=metal, A=smooth)/emission(색×세기/10).
+    # assign=True 면 <obj>_Baked 재질로 교체 (material["bforge_tex"] → 매니페스트 → BforgeKit 이 URP/Built-in 재질 구성).
+unity.export(..., ) 클립: 아마추어에 creature 클립(arm["bforge_clips"]) 이 2개 이상이면 클립별 NLA 스트립 → FBX 테이크,
+    파일명 <name>_Generic.fbx (Hips 없음) — 루트모션 노드 = 'root' 본 (+Z 를 향해야 Unity 축과 일치).
 unity.install_editor_script(unity_project: str)
     # <project>/Assets/Editor/BforgeImportPostprocessor.cs 설치.
 ```
@@ -438,6 +443,61 @@ unity_kit.write_manifest(fbx_path: str, armature, extra: dict | None=None) -> st
 unity_kit.install_kit(unity_project: str, fbx: str | None=None) -> dict
     # Assets/Bforge/{Runtime,Editor} 스크립트 + Assets/Editor/BforgeImportPostprocessor.cs + FBX·매니페스트 복사.
     # 이후 배치: -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildAndValidate -bforgeFbx <Assets 경로> (SKILL.md §5-1)
+```
+
+unity_kit.install_terrain(unity_project: str, terrain_manifest: str) -> dict
+    # terrain.export_unity 산출물 → Assets/Bforge/Terrains/<name>/src. 반환 ['assets_manifest'] 를 BatchBuildTerrain 에 전달.
+    # 매니페스트 v2(write_manifest): rig(humanoid|generic)·root_bone·clips[{name,seconds,loop,speed_mps,windup_s,hit_frame}].
+
+## `ref` — 레퍼런스 사진 ↔ 렌더 정량 비교 (팔레트·실루엣).
+
+```python
+ref.analyze(path, k=5) -> dict      # palette[{hex,share,lab}] (Lab k-means, 배경 제외)·aspect·coverage·profile(64행 폭)·bbox
+ref.snapshot(objs, path, view="front"|"side"|"back"|"top", res=512, samples=16, lighting="flat", frame=None)
+    # 정사영·투명 배경 렌더 (씬 설정 복원). lighting="flat" = 조명 영향 최소(색 비교용).
+ref.compare(ref, cand, diff_path=None, thresh=None) -> dict
+    # metrics{palette_de, iou(좌우 반전 허용), profile_err, aspect_err}·pass·all_pass·score(0~1)·hints(한국어 수정 힌트).
+    # 기본 기준: ΔE ≤ 12, IoU ≥ 0.75, profile ≤ 0.08, aspect ≤ 0.10. diff 이미지: 노랑=겹침, 빨강=사진만, 초록=렌더만.
+ref.color_gains(ref, cand, targets: list[hex]) -> {hex: {gain:(r,g,b), render, de}}   # 재질 색에 곱할 선형 배율
+ref.load(path) / ref.save(path, rgb) / ref.lab(rgb) / ref.mask(img) / ref.public(d)
+```
+
+## `persona` — 페르소나 → 측정 가능한 디자인 스펙 + 검사.
+
+```python
+persona.design(p: dict, reference: dict | None=None) -> spec
+    # p: name, kind(boss|elite|minion), body(quadruped|biped), role(brute|skirmisher|caster|tank|...), element(fire|ice|poison|
+    #    shadow|holy|earth|...), traits[...], scale(플레이어 1.8 m 배수), habitat(volcano|tundra|swamp|desert|forest|ruins|...).
+    # spec: shape(circle|square|triangle), palette[primary/secondary/accent(emissive)], rules[근거 문장],
+    #       clips{idle,move{speed_mps},attack{windup_s,recover_s},roar,hit,death}, targets{height_m, silhouette, accent_share,
+    #       value_contrast}, terrain{palette, relief_m, vegetation_per_100m2, roughness, arena_radius_m}.
+    # reference(ref.analyze) 를 주면 팔레트·실루엣은 사진 값 우선 (규칙에 "레퍼런스 우선" 기록).
+persona.check(spec, objs=None, snapshot=None, clips=None, terrain=None) -> {rows[{check,pass,detail}], all_pass, failed}
+persona.table(rep) -> str          # 마크다운 표
+```
+
+## `creature` — 사족 보행 리그 + 접지(발 미끄럼 0) 보행 + 보스 액션 클립.
+
+```python
+creature.quadruped(name, shoulder_h=1.4, body_len=1.8, width=0.7, neck_len=0.7, head_len=0.55, tail_len=1.4,
+                   tail_segments=4, loc=(0,0,0)) -> arm
+    # 본: root(+Z) pelvis spine chest neck1 neck2 head jaw tail1..n, 다리 4개(thigh/shin/foot, upperarm/forearm/hand).
+creature.gait(arm, speed, gait_kind="walk"|"trot")   # 루프 1주기, 지지기 발 = 스트라이드×(u−duty/2) → 미끄럼 0 (측정 foot_slide_m)
+creature.idle / attack(windup_s, strike_s, recover_s) / roar / hit / death   # 액션은 제자리 (root 고정)
+creature.all_clips(arm, spec_clips) -> {clip: {action, frames, seconds, loop, speed_mps?, windup_s?, hit_frame?}}
+creature.clip_info(arm)
+```
+
+## `terrain` — 하이트필드 지형 (fBm + 열 침식 + 아레나 평탄화) → Unity Terrain.
+
+```python
+terrain.generate(name, size=120, res=257, relief=15, style="volcanic"|"alpine"|"dunes"|"hills", seed=0,
+                 arena_radius=0, palette=None) -> t     # t: obj(메쉬, Splat 색 속성), h, splat(4층), props
+terrain.scatter(t, kind="rock"|"tree"|"spire", per_100m2=1.0, max_slope=28, seed=0, scale=(0.7, 1.6))   # 링크 인스턴스
+terrain.stats(t) -> {relief_m, vegetation_per_100m2, props, arena_flat_radius_m, splat_share}
+terrain.export_unity(t, out_dir) -> {manifest, ...}
+    # <n>_height.raw (uint16 LE, 행=z) · <n>_splat.raw (RGBA8 가중치, 행=z) · <n>_splat_rgb.png(미리보기) ·
+    # <n>_trees.csv (u,v,scale,rot) · <n>_Prop.fbx · <n>.bforge_terrain.json (splat_share 포함 → Unity 에서 대조)
 ```
 
 ## `report` — 씬 리포트: 요구사항 대조 검증용 JSON 요약 (오브젝트/재질/모디파이어/애니/물리/라이트/렌더).

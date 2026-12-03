@@ -1,7 +1,8 @@
 // bforge -> Unity import post-processor (Unity 2021.3+)
 // - *_Collider / *_ColliderConvex children: add MeshCollider (convex when suffix Convex), remove renderer
 // - *_LOD0.._LODn: Unity auto-creates LODGroup(s); here we only tune screen-relative heights
-// - files named *_Humanoid.fbx (bforge unity.export adds the suffix when a 'Hips' bone exists) import as Humanoid
+// - files named *_Humanoid.fbx (bforge unity.export adds the suffix when a 'Hips' bone exists) import as Humanoid,
+//   *_Generic.fbx (other rigs: creatures, bosses) as Generic; both are axis-baked by bforge (rig_mode='baked')
 //   (transformPaths is empty on the very first import, so bone-name detection alone cannot work)
 //   and Mecanim-named bones (Hips, Chest, LeftFoot ...) are mapped by name (auto-mapping skipped Chest)
 // Applies to assets whose path contains "/Bforge/" or "bforge" (case-insensitive).
@@ -35,7 +36,13 @@ public class BforgeImportPostprocessor : AssetPostprocessor
         importer.globalScale = 1f;
         // Humanoid (bforge rig_mode='baked'): data is already Y-up / +Z forward with identity root,
         // so axis conversion must NOT be baked again (it rotated characters 180 deg to face -Z).
-        importer.bakeAxisConversion = !System.IO.Path.GetFileNameWithoutExtension(assetPath).EndsWith("_Humanoid");
+        var stem = System.IO.Path.GetFileNameWithoutExtension(assetPath);
+        importer.bakeAxisConversion = !(stem.EndsWith("_Humanoid") || stem.EndsWith("_Generic"));
+        if (stem.EndsWith("_Generic"))
+        {
+            importer.animationType = ModelImporterAnimationType.Generic;
+            importer.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;   // root motion needs an avatar
+        }
         importer.importBlendShapes = true;
         importer.materialImportMode = ModelImporterMaterialImportMode.ImportViaMaterialDescription;
         // animationType must be decided in OnPreprocessModel (too late in OnPreprocessAnimation)

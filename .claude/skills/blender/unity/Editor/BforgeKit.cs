@@ -14,6 +14,8 @@
 //  - tear       : BforgeTearSwap (intact <-> torn mesh at manifest time)
 //  - wind       : BforgeWind (speed / direction / gusts) driving Cloth
 //  - demo scene : Assets/Bforge/Scenes/<name>_Demo.unity (ground, light, follow camera) - open it and press Play
+//  - terrain    : -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildTerrain -bforgeTerrain <Assets/...bforge_terrain.json>
+//                 [-bforgePrefab <Assets/...prefab>] -> TerrainData (heights, 4 layers, trees) + <name>_Arena.unity + report
 using System;
 using System.IO;
 using System.Linq;
@@ -23,19 +25,28 @@ using UnityEditor;
 using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace Bforge.EditorTools
 {
-    [Serializable] public class BMat { public string name; public float[] base_color; public float roughness; public float metallic; public float alpha = 1f; public float[] emission; public float emission_strength; public string role; }
+    [Serializable] public class BMat { public string name; public float[] base_color; public float roughness; public float metallic; public float alpha = 1f; public float[] emission; public float emission_strength; public string role;
+                                       public string tex_albedo; public string tex_normal; public string tex_metal_smooth; public string tex_emission; }
+    [Serializable] public class BClip { public string name; public float seconds; public bool loop; public float speed_mps; public float windup_s; public int hit_frame; }
     [Serializable] public class BCloth { public float pin_above_y; public float mass; public float stretching_stiffness; public float bending_stiffness; public float damping; }
     [Serializable] public class BMesh { public string name; public string[] materials; public BCloth cloth; public bool hidden; }
     [Serializable] public class BWind { public float speed_mps; public float[] dir_unity; public float gust; public float gust_period_s; public float turbulence; }
     [Serializable] public class BTear { public string mesh; public string torn_mesh; public float time_s; }
     [Serializable] public class BExpected { public float speed_mps; public float clip_s; public string forward; public int min_bones; public int max_tris; }
-    [Serializable] public class BManifest { public int version; public string fbx; public int fps; public BMat[] materials; public BMesh[] meshes; public BWind wind; public BTear tear; public BExpected expected; public string[] cloth_colliders; }
+    [Serializable] public class BManifest { public int version; public string fbx; public int fps; public BMat[] materials; public BMesh[] meshes; public BWind wind; public BTear tear; public BExpected expected; public string[] cloth_colliders;
+                                            public BClip[] clips; public string rig = "humanoid"; public string root_bone = "root"; public BTerrain terrain; }
+    [Serializable] public class BTerrainLayer { public string name; public float[] color; public string texture; public float tile_m = 8f; }
+    [Serializable] public class BTerrain { public string name; public int emissive_layer = -1; public float[] splat_share; public string heightmap; public int resolution; public float size_x; public float size_z; public float height;
+                                           public float min_z; public string splatmap; public BTerrainLayer[] layers; public string trees_csv; public string tree_mesh;
+                                           public int tree_count; public float relief_m; }
 
     public static class BforgeKit
     {
@@ -94,15 +105,15 @@ namespace Bforge.EditorTools
         {
             m = LoadManifest(fbx);
             if (m == null) return null;
-            string name = Path.GetFileNameWithoutExtension(fbx).Replace("_Humanoid", "");
+            string name = AssetName(fbx);
             Directory.CreateDirectory($"{Root}/Materials/{name}");
             Directory.CreateDirectory($"{Root}/Prefabs");
             Directory.CreateDirectory($"{Root}/Reports");
             AssetDatabase.Refresh();   // System.IO 로 만든 폴더를 AssetDatabase 에 등록 (CreateAsset 전 필수)
 
-            ConfigureClip(fbx);
-            var clip = LoadClip(fbx);
-            var mats = BuildMaterials(m, name);
+            ConfigureClips(fbx, m);
+            var clip = MainClip(fbx, m);
+            var mats = BuildMaterials(m, name, Path.GetDirectoryName(fbx).Replace('\\', '/'));
 
             var model = AssetDatabase.LoadAssetAtPath<GameObject>(fbx);
             var inst = (GameObject)PrefabUtility.InstantiatePrefab(model);
@@ -115,7 +126,9 @@ namespace Bforge.EditorTools
                 {
                     var ctrlPath = $"{Root}/Prefabs/{name}.controller";
                     AssetDatabase.DeleteAsset(ctrlPath);
-                    anim.runtimeAnimatorController = AnimatorController.CreateAnimatorControllerAtPathWithClip(ctrlPath, clip);
+                    anim.runtimeAnimatorController = m.clips != null && m.clips.Length > 1
+                        ? BuildStateController(ctrlPath, fbx, m)
+                        : AnimatorController.CreateAnimatorControllerAtPathWithClip(ctrlPath, clip);
                 }
                 anim.applyRootMotion = true;
 
@@ -166,7 +179,7 @@ namespace Bforge.EditorTools
                 var prefabPath = $"{Root}/Prefabs/{name}.prefab";
                 var saved = PrefabUtility.SaveAsPrefabAsset(inst, prefabPath);
                 Debug.Log($"[Bforge] prefab saved: {prefabPath}");
-                BuildDemoScene(saved, name);
+                BuildDemoScene(saved, name, m);
                 return saved;
             }
             finally { Object.DestroyImmediate(inst); }
@@ -177,7 +190,7 @@ namespace Bforge.EditorTools
         // Play-ready scene: prefab instance + long walkway (root motion walks forward forever) + sun + follow camera.
         // Created additively so the user's open scene is untouched; an existing demo scene is kept (user edits
         // survive rebuilds, the prefab instance picks up prefab changes).
-        static void BuildDemoScene(GameObject prefab, string name)
+        static void BuildDemoScene(GameObject prefab, string name, BManifest m)
         {
             var path = DemoScenePath(name);
             if (!File.Exists(path))
@@ -215,6 +228,10 @@ namespace Bforge.EditorTools
                     cam.fieldOfView = 40f; cam.nearClipPlane = 0.05f;
                     var follow = camGo.GetComponent<BforgeFollowCamera>();
                     follow.target = ch.transform;
+                    var rb = ch.GetComponentsInChildren<Renderer>().Select(x => x.bounds).Aggregate((a, b) => { a.Encapsulate(b); return a; });
+                    float k = Mathf.Max(1f, Mathf.Max(rb.size.x, rb.size.y, rb.size.z) / 1.8f);   // 1.8 m = human-size framing
+                    follow.offset *= k; follow.lookHeight = rb.size.y * 0.55f;
+                    if (m != null && m.clips != null && m.clips.Length > 1) ch.AddComponent<BforgeStateDemo>();
                     camGo.transform.position = ch.transform.TransformPoint(follow.offset);
                     camGo.transform.LookAt(ch.transform.position + Vector3.up * follow.lookHeight);
                     SceneManager.MoveGameObjectToScene(camGo, scene);
@@ -232,14 +249,28 @@ namespace Bforge.EditorTools
             }
         }
 
-        static void ConfigureClip(string fbx)
+        public static string AssetName(string fbx) =>
+            Path.GetFileNameWithoutExtension(fbx).Replace("_Humanoid", "").Replace("_Generic", "");
+
+        // Blender NLA strip / action names arrive as "<Armature>|<clip>" takes; manifest clips use the short name.
+        static string ShortClip(string n) => n.Contains("|") ? n.Substring(n.LastIndexOf('|') + 1) : n;
+
+        static void ConfigureClips(string fbx, BManifest m)
         {
             var mi = AssetImporter.GetAtPath(fbx) as ModelImporter;
             if (mi == null) return;
+            if (m.rig == "generic")
+            {
+                // Generic root motion comes from a named node (bforge 'root' bone); the path exists after the first import.
+                var rootPath = mi.transformPaths.FirstOrDefault(p => p == m.root_bone || p.EndsWith("/" + m.root_bone));
+                if (rootPath != null) mi.motionNodeName = rootPath;
+            }
             var clips = mi.clipAnimations.Length > 0 ? mi.clipAnimations : mi.defaultClipAnimations;
             foreach (var c in clips)
             {
-                c.loopTime = true;
+                var bc = m.clips?.FirstOrDefault(x => x.name == ShortClip(c.takeName) || x.name == ShortClip(c.name));
+                if (bc != null) c.name = bc.name;
+                c.loopTime = bc == null || bc.loop;
                 c.lockRootRotation = true;          // bake Y rotation into pose (walk is straight)
                 c.lockRootHeightY = true;           // bake vertical bob into pose
                 c.lockRootPositionXZ = false;       // XZ travel drives root motion
@@ -251,8 +282,96 @@ namespace Bforge.EditorTools
             mi.SaveAndReimport();
         }
 
-        static AnimationClip LoadClip(string fbx) =>
-            AssetDatabase.LoadAllAssetsAtPath(fbx).OfType<AnimationClip>().FirstOrDefault(c => !c.name.StartsWith("__preview__"));
+        static Vector3 MotionVelocity(AnimationClip clip)
+        {
+            float D(string prop)
+            {
+                var cu = AnimationUtility.GetEditorCurve(clip, EditorCurveBinding.FloatCurve("", typeof(Animator), prop));
+                return cu == null || cu.length < 2 ? 0f : cu.keys[cu.length - 1].value - cu.keys[0].value;
+            }
+            return clip.length > 0f ? new Vector3(D("MotionT.x"), D("MotionT.y"), D("MotionT.z")) / clip.length : Vector3.zero;
+        }
+
+        // evaluate the clip through a real Animator (manual PlayableGraph) and measure how far the transform travels
+        static (Vector3 disp, float dyMax, float xzMax) RuntimeRootMotion(GameObject inst, AnimationClip clip, float seconds)
+        {
+            var an = inst.GetComponent<Animator>();
+            if (an == null) return (Vector3.zero, 0f, 0f);
+            var t = inst.transform;
+            var p0 = t.position; var r0 = t.rotation;
+            bool arm = an.applyRootMotion;
+            an.applyRootMotion = true;
+            var g = PlayableGraph.Create("bforge-rootmotion");
+            g.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+            var output = AnimationPlayableOutput.Create(g, "out", an);
+            output.SetSourcePlayable(AnimationClipPlayable.Create(g, clip));
+            g.Play();
+            float dyMax = 0f, xzMax = 0f, dt = 1f / 60f;
+            for (float tt = 0f; tt < seconds; tt += dt)
+            {
+                g.Evaluate(dt);
+                dyMax = Mathf.Max(dyMax, Mathf.Abs(t.position.y - p0.y));
+                xzMax = Mathf.Max(xzMax, new Vector2(t.position.x - p0.x, t.position.z - p0.z).magnitude);
+            }
+            var disp = t.position - p0;
+            g.Destroy();
+            t.SetPositionAndRotation(p0, r0);
+            an.applyRootMotion = arm;
+            return (disp, dyMax, xzMax);
+        }
+
+        static AnimationClip[] LoadClips(string fbx) =>
+            AssetDatabase.LoadAllAssetsAtPath(fbx).OfType<AnimationClip>().Where(c => !c.name.StartsWith("__preview__")).ToArray();
+
+        static AnimationClip LoadClip(string fbx) => LoadClips(fbx).FirstOrDefault();
+
+        // locomotion clip ('move') carries the speed / direction expectations; single-clip characters use their clip
+        static AnimationClip MainClip(string fbx, BManifest m)
+        {
+            var all = LoadClips(fbx);
+            return all.FirstOrDefault(c => c.name == "move") ?? all.FirstOrDefault(c => c.name == "idle") ?? all.FirstOrDefault();
+        }
+
+        // idle <-> move by Speed, Attack/Roar/Hit triggers from Any State (back to idle), Dead bool (final state).
+        static AnimatorController BuildStateController(string path, string fbx, BManifest m)
+        {
+            var ctrl = AnimatorController.CreateAnimatorControllerAtPath(path);
+            ctrl.AddParameter("Speed", AnimatorControllerParameterType.Float);
+            ctrl.AddParameter("Dead", AnimatorControllerParameterType.Bool);
+            var sm = ctrl.layers[0].stateMachine;
+            var clips = LoadClips(fbx).GroupBy(c => c.name).ToDictionary(g => g.Key, g => g.First());
+            var states = new System.Collections.Generic.Dictionary<string, AnimatorState>();
+            int i = 0;
+            foreach (var bc in m.clips)
+            {
+                if (!clips.TryGetValue(bc.name, out var clip)) continue;
+                var st = sm.AddState(bc.name, new Vector3(300, 60 * i++, 0));
+                st.motion = clip;
+                states[bc.name] = st;
+            }
+            states.TryGetValue("idle", out var idle);
+            if (idle != null) sm.defaultState = idle;
+            AnimatorStateTransition T(AnimatorState a, AnimatorState b)
+            { var t = a.AddTransition(b); t.duration = 0.15f; t.hasExitTime = false; return t; }
+            if (idle != null && states.TryGetValue("move", out var move))
+            {
+                T(idle, move).AddCondition(AnimatorConditionMode.Greater, 0.1f, "Speed");
+                T(move, idle).AddCondition(AnimatorConditionMode.Less, 0.1f, "Speed");
+            }
+            foreach (var kv in states)
+            {
+                if (kv.Key == "idle" || kv.Key == "move") continue;
+                var ta = sm.AddAnyStateTransition(kv.Value);
+                ta.duration = 0.1f; ta.canTransitionToSelf = false;
+                if (kv.Key == "death") { ta.AddCondition(AnimatorConditionMode.If, 0, "Dead"); continue; }
+                string trig = char.ToUpperInvariant(kv.Key[0]) + kv.Key.Substring(1);
+                ctrl.AddParameter(trig, AnimatorControllerParameterType.Trigger);
+                ta.AddCondition(AnimatorConditionMode.If, 0, trig);
+                if (idle != null) { var back = kv.Value.AddTransition(idle); back.hasExitTime = true; back.exitTime = 0.95f; back.duration = 0.15f; }
+            }
+            AssetDatabase.SaveAssets();
+            return ctrl;
+        }
 
         static Renderer FindRenderer(GameObject root, string name) =>
             string.IsNullOrEmpty(name) ? null : root.GetComponentsInChildren<Renderer>(true).FirstOrDefault(r => r.name == name);
@@ -267,7 +386,23 @@ namespace Bforge.EditorTools
             return "Standard";
         }
 
-        static System.Collections.Generic.Dictionary<string, Material> BuildMaterials(BManifest m, string name)
+        static Texture2D Tex(string dir, string file, bool normal = false, bool linear = false)
+        {
+            if (string.IsNullOrEmpty(file)) return null;
+            var p = $"{dir}/{file}";
+            if (!File.Exists(p)) { Debug.LogWarning($"[Bforge] texture missing: {p}"); return null; }
+            var ti = AssetImporter.GetAtPath(p) as TextureImporter;
+            if (ti != null)
+            {
+                bool dirty = false;
+                if (normal && ti.textureType != TextureImporterType.NormalMap) { ti.textureType = TextureImporterType.NormalMap; dirty = true; }
+                if (linear && ti.sRGBTexture) { ti.sRGBTexture = false; dirty = true; }
+                if (dirty) ti.SaveAndReimport();
+            }
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(p);
+        }
+
+        static System.Collections.Generic.Dictionary<string, Material> BuildMaterials(BManifest m, string name, string texDir)
         {
             var shaderName = LitShader();
             var shader = Shader.Find(shaderName);
@@ -289,6 +424,25 @@ namespace Bforge.EditorTools
                 {
                     mat.EnableKeyword("_EMISSION");
                     mat.SetColor("_EmissionColor", new Color(bm.emission[0], bm.emission[1], bm.emission[2]) * bm.emission_strength);
+                    mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+                }
+                // baked textures (bforge unity.bake_textures): albedo (sRGB), normal, metallic R + smoothness A (linear), emission
+                var ta = Tex(texDir, bm.tex_albedo);
+                var tn = Tex(texDir, bm.tex_normal, normal: true);
+                var tm = Tex(texDir, bm.tex_metal_smooth, linear: true);
+                var te = Tex(texDir, bm.tex_emission);
+                if (ta != null) { mat.SetTexture(urp || hdrp ? "_BaseMap" : "_MainTex", ta); mat.SetColor(urp || hdrp ? "_BaseColor" : "_Color", new Color(1, 1, 1, bm.alpha)); }
+                if (tn != null) { mat.SetTexture(hdrp ? "_NormalMap" : "_BumpMap", tn); mat.EnableKeyword("_NORMALMAP"); }
+                if (tm != null && !hdrp)
+                {
+                    mat.SetTexture("_MetallicGlossMap", tm); mat.EnableKeyword("_METALLICSPECGLOSSMAP"); mat.EnableKeyword("_METALLICGLOSSMAP");
+                    mat.SetFloat(urp ? "_Smoothness" : "_GlossMapScale", 1f);
+                }
+                if (te != null)
+                {
+                    mat.SetTexture("_EmissionMap", te); mat.EnableKeyword("_EMISSION");
+                    float es = Mathf.Max(1f, bm.emission_strength);
+                    mat.SetColor("_EmissionColor", Color.white * es);
                     mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
                 }
                 if (bm.alpha < 0.999f && !hdrp) MakeTransparent(mat, urp);
@@ -390,6 +544,247 @@ namespace Bforge.EditorTools
             cloth.coefficients = co;
         }
 
+        // ------------------------------------------------------------------ terrain
+        [MenuItem("Bforge/Build Terrain From Selected Manifest")]
+        static void BuildTerrainFromSelection()
+        {
+            var path = AssetDatabase.GetAssetPath(Selection.activeObject);
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".bforge_terrain.json"))
+            { EditorUtility.DisplayDialog("Bforge", "Select a <name>.bforge_terrain.json in the Project window.", "OK"); return; }
+            BuildTerrain(path, null, true);
+        }
+
+        public static void BatchBuildTerrain()
+        {
+            var args = Environment.GetCommandLineArgs();
+            string Arg(string k) { int i = Array.IndexOf(args, k); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
+            var man = Arg("-bforgeTerrain");
+            if (man == null) { Debug.LogError("[Bforge] missing -bforgeTerrain <Assets/...bforge_terrain.json>"); EditorApplication.Exit(2); return; }
+            bool ok = BuildTerrain(man, Arg("-bforgePrefab"), false);
+            EditorApplication.Exit(ok ? 0 : 1);
+        }
+
+        static Texture2D LayerTexture(string dir, string name, Color c, int seed)
+        {
+            var p = $"{dir}/{name}_layer.png";
+            var tex = new Texture2D(128, 128, TextureFormat.RGBA32, true);
+            var rng = new System.Random(seed);
+            float ox = (float)rng.NextDouble() * 100f, oy = (float)rng.NextDouble() * 100f;
+            for (int y = 0; y < 128; y++)
+                for (int x = 0; x < 128; x++)
+                {
+                    float n = Mathf.PerlinNoise(ox + x / 16f, oy + y / 16f) * 0.6f + Mathf.PerlinNoise(ox + x / 4f, oy + y / 4f) * 0.4f;
+                    float k = 0.82f + 0.36f * n;    // +-18 % 밝기 변화 (타일 반복 완화)
+                    tex.SetPixel(x, y, new Color(c.r * k, c.g * k, c.b * k, 1f));
+                }
+            File.WriteAllBytes(p, tex.EncodeToPNG());
+            Object.DestroyImmediate(tex);
+            AssetDatabase.ImportAsset(p);
+            var ti = (TextureImporter)AssetImporter.GetAtPath(p);
+            ti.wrapMode = TextureWrapMode.Repeat; ti.SaveAndReimport();
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(p);
+        }
+
+        public static bool BuildTerrain(string manifestPath, string prefabPath, bool dialog)
+        {
+            var t = JsonUtility.FromJson<BTerrain>(File.ReadAllText(manifestPath, Encoding.UTF8));
+            string src = Path.GetDirectoryName(manifestPath).Replace('\\', '/');
+            string outDir = $"{Root}/Terrains/{t.name}";
+            Directory.CreateDirectory(outDir); Directory.CreateDirectory($"{Root}/Scenes"); Directory.CreateDirectory($"{Root}/Reports");
+            AssetDatabase.Refresh();
+
+            // heights: uint16 LE, row = z (Unity order, written by bforge terrain.export_unity)
+            int res = t.resolution;
+            var raw = File.ReadAllBytes($"{src}/{t.heightmap}");
+            var heights = new float[res, res];
+            for (int z = 0; z < res; z++)
+                for (int x = 0; x < res; x++)
+                    heights[z, x] = BitConverter.ToUInt16(raw, (z * res + x) * 2) / 65535f;
+            var tdPath = $"{outDir}/{t.name}.asset";
+            AssetDatabase.DeleteAsset(tdPath);
+            var td = new TerrainData { heightmapResolution = res };
+            AssetDatabase.CreateAsset(td, tdPath);   // persist first: alphamap (SplatAlpha) textures become sub-assets of this asset
+            td.size = new Vector3(t.size_x, t.height, t.size_z);
+            td.SetHeights(0, 0, heights);
+
+            // layers + splat (alphamap must be a power of two -> bilinear resample of the RGBA control map)
+            var layers = new TerrainLayer[t.layers.Length];
+            for (int i = 0; i < layers.Length; i++)
+            {
+                var L = t.layers[i];
+                var c = new Color(L.color[0], L.color[1], L.color[2]);
+                var lp = $"{outDir}/{L.name}.terrainlayer";
+                AssetDatabase.DeleteAsset(lp);
+                layers[i] = new TerrainLayer { diffuseTexture = LayerTexture(outDir, L.name, c, i + 1), tileSize = new Vector2(L.tile_m, L.tile_m) };
+                AssetDatabase.CreateAsset(layers[i], lp);
+            }
+            td.terrainLayers = layers;
+            int ar = Mathf.ClosestPowerOfTwo(Mathf.Max(16, res - 1));
+            td.alphamapResolution = ar;
+            // splat: RAW RGBA8, row = z, col = x (same order as the heightmap) -> bilinear resample
+            var sp = File.ReadAllBytes($"{src}/{t.splatmap}");
+            float S(int zz, int xx, int l) => sp[(Mathf.Clamp(zz, 0, res - 1) * res + Mathf.Clamp(xx, 0, res - 1)) * 4 + l] / 255f;
+            var alpha = new float[ar, ar, layers.Length];
+            for (int z = 0; z < ar; z++)
+                for (int x = 0; x < ar; x++)
+                {
+                    float fz = (z + 0.5f) / ar * (res - 1), fx = (x + 0.5f) / ar * (res - 1);
+                    int z0 = (int)fz, x0 = (int)fx;
+                    float tz = fz - z0, tx = fx - x0;
+                    var w = new float[4];
+                    for (int l = 0; l < 4; l++)
+                        w[l] = Mathf.Lerp(Mathf.Lerp(S(z0, x0, l), S(z0, x0 + 1, l), tx), Mathf.Lerp(S(z0 + 1, x0, l), S(z0 + 1, x0 + 1, l), tx), tz);
+                    float sum = 0f;
+                    for (int l = 0; l < layers.Length; l++) sum += w[Mathf.Min(l, 3)];
+                    for (int l = 0; l < layers.Length; l++) alpha[z, x, l] = sum > 1e-5f ? w[Mathf.Min(l, 3)] / sum : (l == 0 ? 1f : 0f);
+                }
+            td.SetAlphamaps(0, 0, alpha);
+
+            // trees (props): prototype = imported prop FBX model, instances from CSV (u, v, scale, rot_deg)
+            int nTrees = 0;
+            if (!string.IsNullOrEmpty(t.tree_mesh) && !string.IsNullOrEmpty(t.trees_csv))
+            {
+                var model = AssetDatabase.LoadAssetAtPath<GameObject>($"{src}/{t.tree_mesh}");
+                if (model != null)
+                {
+                    td.treePrototypes = new[] { new TreePrototype { prefab = model } };
+                    var list = new System.Collections.Generic.List<TreeInstance>();
+                    foreach (var line in File.ReadAllLines($"{src}/{t.trees_csv}"))
+                    {
+                        var f = line.Split(',');
+                        if (f.Length < 4) continue;
+                        float u = float.Parse(f[0], System.Globalization.CultureInfo.InvariantCulture);
+                        float v = float.Parse(f[1], System.Globalization.CultureInfo.InvariantCulture);
+                        float sc = float.Parse(f[2], System.Globalization.CultureInfo.InvariantCulture);
+                        float rot = float.Parse(f[3], System.Globalization.CultureInfo.InvariantCulture);
+                        list.Add(new TreeInstance { position = new Vector3(u, td.GetInterpolatedHeight(u, v) / t.height, v), prototypeIndex = 0,
+                            widthScale = sc, heightScale = sc, rotation = rot * Mathf.Deg2Rad, color = Color.white, lightmapColor = Color.white });
+                    }
+                    td.SetTreeInstances(list.ToArray(), true);
+                    nTrees = list.Count;
+                }
+                else Debug.LogWarning($"[Bforge] prop model not found: {src}/{t.tree_mesh}");
+            }
+            EditorUtility.SetDirty(td);
+            AssetDatabase.SaveAssets();
+
+            // arena scene
+            var scenePath = $"{Root}/Scenes/{t.name}_Arena.unity";
+            bool Untitled() => Enumerable.Range(0, SceneManager.sceneCount).Any(k => string.IsNullOrEmpty(SceneManager.GetSceneAt(k).path));
+            if (Untitled() && !Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return false;
+            bool single = Untitled();
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, single ? NewSceneMode.Single : NewSceneMode.Additive);
+            GameObject terrainGo;
+            try
+            {
+                terrainGo = Terrain.CreateTerrainGameObject(td);
+                terrainGo.name = t.name;
+                terrainGo.transform.position = new Vector3(-t.size_x / 2f, t.min_z, -t.size_z / 2f);
+                var terr = terrainGo.GetComponent<Terrain>();
+                var rp = GraphicsSettings.currentRenderPipeline;
+                if (rp != null && rp.defaultTerrainMaterial != null) terr.materialTemplate = rp.defaultTerrainMaterial;
+                SceneManager.MoveGameObjectToScene(terrainGo, scene);
+                var sun = new GameObject("Sun", typeof(Light));
+                var l = sun.GetComponent<Light>();
+                l.type = LightType.Directional; l.intensity = 1.1f; l.shadows = LightShadows.Soft;
+                sun.transform.rotation = Quaternion.Euler(40f, 140f, 0f);
+                SceneManager.MoveGameObjectToScene(sun, scene);
+                float floorY = terr.SampleHeight(Vector3.zero) + terrainGo.transform.position.y;
+                var camGo = new GameObject("Main Camera", typeof(Camera), typeof(AudioListener));
+                camGo.tag = "MainCamera";
+                var cam = camGo.GetComponent<Camera>();
+                cam.fieldOfView = 50f; cam.farClipPlane = Mathf.Max(500f, t.size_x * 3f);
+                GameObject ch = null;
+                if (!string.IsNullOrEmpty(prefabPath))
+                {
+                    var pf = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+                    if (pf != null)
+                    {
+                        ch = (GameObject)PrefabUtility.InstantiatePrefab(pf, scene);
+                        ch.transform.position = new Vector3(0f, floorY, 0f);
+                        var an = ch.GetComponent<Animator>();
+                        if (an != null && an.runtimeAnimatorController is AnimatorController ac && ac.parameters.Any(x => x.name == "Attack"))
+                        {
+                            var sd = ch.AddComponent<BforgeStateDemo>();
+                            sd.moveSeconds = 0f;    // stay inside the arena: idle / attack / roar / hit
+                        }
+                    }
+                }
+                if (ch != null)
+                {
+                    var rb = ch.GetComponentsInChildren<Renderer>().Select(x => x.bounds).Aggregate((a, b) => { a.Encapsulate(b); return a; });
+                    float k = Mathf.Max(rb.size.x, rb.size.y, rb.size.z);
+                    camGo.transform.position = ch.transform.position + new Vector3(-0.9f * k, 0.75f * k, 2.4f * k);
+                    camGo.transform.LookAt(ch.transform.position + Vector3.up * rb.size.y * 0.5f);
+                }
+                else
+                {
+                    camGo.transform.position = new Vector3(0f, floorY + t.size_x * 0.35f, t.size_z * 0.55f);
+                    camGo.transform.LookAt(new Vector3(0f, floorY, 0f));
+                }
+                SceneManager.MoveGameObjectToScene(camGo, scene);
+                EditorSceneManager.SaveScene(scene, scenePath);
+            }
+            finally { if (!single) EditorSceneManager.CloseScene(scene, true); }
+            var bl = EditorBuildSettings.scenes.ToList();
+            if (!bl.Any(x => x.path == scenePath)) { bl.Add(new EditorBuildSettingsScene(scenePath, true)); EditorBuildSettings.scenes = bl.ToArray(); }
+
+            // validate
+            var sb = new StringBuilder();
+            int fail = 0;
+            void Check(bool ok, string what, string detail)
+            { sb.AppendLine($"| {(ok ? "PASS" : "FAIL")} | {what} | {detail} |"); if (!ok) fail++; }
+            sb.AppendLine($"# Bforge terrain report: {t.name}");
+            sb.AppendLine($"Unity {Application.unityVersion} / {DateTime.Now:yyyy-MM-dd HH:mm}");
+            sb.AppendLine();
+            sb.AppendLine("| Result | Check | Detail |");
+            sb.AppendLine("|---|---|---|");
+            var td2 = AssetDatabase.LoadAssetAtPath<TerrainData>(tdPath);
+            Check(td2 != null && td2.heightmapResolution == res, "Heightmap resolution", td2 == null ? "missing" : $"{td2.heightmapResolution} (expected {res})");
+            if (td2 != null)
+            {
+                Check(Vector3.Distance(td2.size, new Vector3(t.size_x, t.height, t.size_z)) < 0.01f, "Terrain size", $"{td2.size}");
+                var hs = td2.GetHeights(0, 0, res, res);
+                float mn = 1f, mx = 0f;
+                foreach (var h in hs) { mn = Mathf.Min(mn, h); mx = Mathf.Max(mx, h); }
+                float relief = (mx - mn) * td2.size.y;
+                Check(Mathf.Abs(relief - t.relief_m) <= t.relief_m * 0.05f + 0.05f, "Relief (max - min)", $"{relief:F2} m (expected {t.relief_m:F2})");
+                Check(td2.terrainLayers.Length == t.layers.Length && td2.terrainLayers.All(x => x != null && x.diffuseTexture != null),
+                      "Terrain layers", string.Join(", ", td2.terrainLayers.Select(x => x != null ? x.name : "null")));
+                var am = td2.GetAlphamaps(0, 0, td2.alphamapWidth, td2.alphamapHeight);
+                float worst = 0f;
+                var share = new float[td2.alphamapLayers];
+                for (int z = 0; z < td2.alphamapHeight; z++)
+                    for (int x = 0; x < td2.alphamapWidth; x++)
+                    {
+                        float s2 = 0f;
+                        for (int l = 0; l < td2.alphamapLayers; l++) { s2 += am[z, x, l]; share[l] += am[z, x, l]; }
+                        worst = Mathf.Max(worst, Mathf.Abs(s2 - 1f));
+                    }
+                int cells = td2.alphamapWidth * td2.alphamapHeight;
+                Check(worst < 0.01f, "Splat weights sum to 1", $"max error {worst:F4}");
+                if (t.splat_share != null && t.splat_share.Length >= share.Length)
+                {
+                    float dev = Enumerable.Range(0, share.Length).Max(l => Mathf.Abs(share[l] / cells - t.splat_share[l]));
+                    Check(dev < 0.03f, "Layer share matches Blender", "Unity " + string.Join("/", share.Select(v => (v / cells).ToString("P0"))) +
+                          " vs Blender " + string.Join("/", t.splat_share.Take(share.Length).Select(v => v.ToString("P0"))) + $" (max diff {dev:P1})");
+                }
+                Check(td2.treeInstanceCount == t.tree_count, "Props (tree instances)", $"{td2.treeInstanceCount} (expected {t.tree_count})");
+                if (t.emissive_layer >= 0)
+                    sb.AppendLine($"| NOTE | Emissive layer '{t.layers[t.emissive_layer].name}' | Unity Terrain layers have no emission: glow is approximated by the bright layer color |");
+            }
+            var sceneOk = File.Exists(scenePath);
+            Check(sceneOk, "Arena scene", sceneOk ? scenePath + (string.IsNullOrEmpty(prefabPath) ? "" : $" (+ {Path.GetFileName(prefabPath)})") : "missing");
+            sb.AppendLine();
+            sb.AppendLine(fail == 0 ? "**USABLE**" : $"**NOT USABLE**: {fail} failure(s)");
+            var rpth = $"{Root}/Reports/{t.name}_terrain.md";
+            File.WriteAllText(rpth, sb.ToString(), new UTF8Encoding(false));
+            AssetDatabase.ImportAsset(rpth);
+            Debug.Log($"[Bforge] terrain {(fail == 0 ? "USABLE" : "NOT USABLE")} - report: {rpth}\n{sb}");
+            if (dialog) EditorUtility.DisplayDialog("Bforge", fail == 0 ? $"USABLE\n{rpth}" : $"NOT USABLE: {fail} failures\n{rpth}", "OK");
+            return fail == 0;
+        }
+
         // ------------------------------------------------------------------ validate
         public static bool Validate(GameObject prefab, BManifest m, string fbx, bool dialog)
         {
@@ -411,40 +806,84 @@ namespace Bforge.EditorTools
             {
                 var anim = inst.GetComponent<Animator>();
                 var av = anim != null ? anim.avatar : null;
-                Check(av != null && av.isHuman && av.isValid, "Humanoid avatar", av == null ? "no avatar" : $"isHuman={av.isHuman} isValid={av.isValid}");
-                int mapped = 0;
-                if (av != null && av.isHuman)
-                    for (int b = 0; b < (int)HumanBodyBones.LastBone; b++)
-                        if (anim.GetBoneTransform((HumanBodyBones)b) != null) mapped++;
-                Check(mapped >= (m.expected?.min_bones ?? 15), "Mapped human bones", $"{mapped} (min {m.expected?.min_bones ?? 15})");
+                bool generic = m.rig == "generic";
+                if (generic)
+                {
+                    Check(av != null && av.isValid && !av.isHuman, "Generic avatar", av == null ? "no avatar" : $"isHuman={av.isHuman} isValid={av.isValid}");
+                    var mi = AssetImporter.GetAtPath(fbx) as ModelImporter;
+                    Check(mi != null && !string.IsNullOrEmpty(mi.motionNodeName), "Root-motion node", mi == null ? "-" : $"'{mi.motionNodeName}'");
+                }
+                else
+                {
+                    Check(av != null && av.isHuman && av.isValid, "Humanoid avatar", av == null ? "no avatar" : $"isHuman={av.isHuman} isValid={av.isValid}");
+                    int mapped = 0;
+                    if (av != null && av.isHuman)
+                        for (int b = 0; b < (int)HumanBodyBones.LastBone; b++)
+                            if (anim.GetBoneTransform((HumanBodyBones)b) != null) mapped++;
+                    Check(mapped >= (m.expected?.min_bones ?? 15), "Mapped human bones", $"{mapped} (min {m.expected?.min_bones ?? 15})");
+                }
 
-                var clip = LoadClip(fbx);
+                var all = LoadClips(fbx);
+                if (m.clips != null && m.clips.Length > 0)
+                {
+                    foreach (var bc in m.clips)
+                    {
+                        var c = all.FirstOrDefault(x => x.name == bc.name);
+                        Check(c != null && Mathf.Abs(c.length - bc.seconds) < 0.1f && c.isLooping == bc.loop, $"Clip '{bc.name}'",
+                              c == null ? "missing" : $"{c.length:F3}s (expected {bc.seconds:F3}s), loop={c.isLooping} (expected {bc.loop})");
+                    }
+                    var ctrl = anim != null ? anim.runtimeAnimatorController as AnimatorController : null;
+                    int nStates = ctrl != null ? ctrl.layers[0].stateMachine.states.Length : 0;
+                    Check(nStates >= m.clips.Length, "Animator states", $"{nStates} states / {m.clips.Length} clips, params: " +
+                          (ctrl != null ? string.Join(",", ctrl.parameters.Select(x => x.name)) : "-"));
+                }
+                var clip = MainClip(fbx, m);
                 Check(clip != null, "Animation clip", clip == null ? "none" : $"{clip.name} {clip.length:F3}s");
                 if (clip != null)
                 {
-                    float exp = m.expected?.clip_s ?? clip.length;
-                    Check(Mathf.Abs(clip.length - exp) < 0.15f, "Clip length", $"{clip.length:F3}s (expected {exp:F3}s)");
-                    Check(clip.isLooping, "Clip loops", clip.isLooping.ToString());
-                    Vector3 v = clip.averageSpeed;
-                    float spd = new Vector2(v.x, v.z).magnitude, expS = m.expected?.speed_mps ?? spd;
-                    Check(Mathf.Abs(spd - expS) <= expS * 0.15f, "Root-motion speed", $"{spd:F3} m/s (expected {expS:F2})");
-                    Check(v.z > 0f && Mathf.Abs(v.x) < Mathf.Abs(v.z) * 0.2f, "Walks forward (+Z)", $"averageSpeed=({v.x:F3},{v.y:F3},{v.z:F3})");
+                    if (m.clips == null || m.clips.Length == 0)
+                    {
+                        float exp = m.expected?.clip_s ?? clip.length;
+                        Check(Mathf.Abs(clip.length - exp) < 0.15f, "Clip length", $"{clip.length:F3}s (expected {exp:F3}s)");
+                        Check(clip.isLooping, "Clip loops", clip.isLooping.ToString());
+                    }
+                    var mc = m.clips?.FirstOrDefault(x => x.name == clip.name);
+                    float want = mc != null && mc.speed_mps > 0 ? mc.speed_mps : m.expected?.speed_mps ?? 0f;
+                    if (want > 0f)
+                    {
+                        // Humanoid: averageSpeed. Generic: averageSpeed is always 0 -> use the motion-node curves (MotionT.*)
+                        Vector3 v = generic ? MotionVelocity(clip) : clip.averageSpeed;
+                        float spd = new Vector2(v.x, v.z).magnitude;
+                        Check(Mathf.Abs(spd - want) <= want * 0.15f, "Root-motion speed", $"{spd:F3} m/s (expected {want:F2}, clip '{clip.name}')");
+                        Check(v.z > 0f && Mathf.Abs(v.x) < Mathf.Abs(v.z) * 0.2f, "Moves forward (+Z)", $"averageSpeed=({v.x:F3},{v.y:F3},{v.z:F3})");
+                        // curves can look right while the Animator applies them in a rotated motion-node frame -> play it for real
+                        var (d, dyMax, _) = RuntimeRootMotion(inst, clip, Mathf.Max(clip.length, 1f));
+                        float rs = new Vector2(d.x, d.z).magnitude / Mathf.Max(clip.length, 1f);
+                        Check(Mathf.Abs(rs - want) <= want * 0.15f && d.z > 0f && dyMax < 0.05f, "Runtime root motion (Animator)",
+                              $"{rs:F3} m/s, displacement ({d.x:F2},{d.y:F2},{d.z:F2}), max |dy| {dyMax:F3} m");
+                    }
+                }
+                foreach (var c in LoadClips(fbx).Where(c => c != clip))
+                {
+                    var (d, dyMax, xzMax) = RuntimeRootMotion(inst, c, c.length);
+                    // action clips must be in place: Animator transition blends cut a root 'return' short -> drift per use
+                    if (dyMax >= 0.05f || xzMax > 0.05f)
+                        Check(false, $"Clip '{c.name}' stays in place", $"max travel {xzMax:F2} m, max |dy| {dyMax:F3} m, end ({d.x:F2},{d.y:F2},{d.z:F2})");
                 }
                 Check(anim != null && anim.runtimeAnimatorController != null && anim.applyRootMotion, "Animator ready", "controller + root motion");
                 // 루트 회전 0: 모델 루트 바로 아래의 아마추어 노드를 검사 — FBX 축 변환이 남으면 여기 X 90° 가 생김.
-                // Hips 의 부모는 'root' 같은 본일 수 있고 본은 고유 방향(예: X 270°)을 가지므로 검사 대상이 아님.
+                // Hips/root 본의 부모는 고유 방향(예: X 270°)을 가진 본일 수 있으므로 본이 아니라 아마추어 노드를 본다.
                 Transform armT = null;
-                if (av != null && av.isHuman)
+                Transform start = null;
+                if (!generic && av != null && av.isHuman) start = anim.GetBoneTransform(HumanBodyBones.Hips);
+                if (generic) start = inst.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == m.root_bone);
+                if (start != null)
                 {
-                    var hips = anim.GetBoneTransform(HumanBodyBones.Hips);
-                    if (hips != null)
-                    {
-                        armT = hips;
-                        while (armT.parent != null && armT.parent != inst.transform) armT = armT.parent;
-                    }
+                    armT = start;
+                    while (armT.parent != null && armT.parent != inst.transform) armT = armT.parent;
                 }
                 Check(armT != null && Quaternion.Angle(armT.localRotation, Quaternion.identity) < 0.5f && Vector3.Distance(armT.lossyScale, Vector3.one) < 1e-2f,
-                      "Armature root clean (rot 0, scale 1)", armT == null ? "no hips parent" : $"{armT.name}: rot={armT.localEulerAngles} scale={armT.lossyScale}");
+                      "Armature root clean (rot 0, scale 1)", armT == null ? "armature node not found" : $"{armT.name}: rot={armT.localEulerAngles} scale={armT.lossyScale}");
 
                 var rends = inst.GetComponentsInChildren<Renderer>(true);
                 int badMats = rends.SelectMany(r => r.sharedMaterials).Count(x => x == null || x.shader == null || x.shader.name.Contains("InternalError"));
@@ -482,7 +921,10 @@ namespace Bforge.EditorTools
                     var w = inst.GetComponent<BforgeWind>();
                     Check(w != null, "Wind driver", w == null ? "missing" : $"{w.speed} m/s toward {w.direction}");
                 }
-                var demo = DemoScenePath(Path.GetFileNameWithoutExtension(fbx).Replace("_Humanoid", ""));
+                int texMats = rends.SelectMany(r => r.sharedMaterials).Distinct().Count(x => x != null && x.mainTexture != null);
+                int wantTex = m.materials.Count(x => !string.IsNullOrEmpty(x.tex_albedo));
+                if (wantTex > 0) Check(texMats >= wantTex, "Baked textures assigned", $"{texMats} material(s) with textures / {wantTex} in manifest");
+                var demo = DemoScenePath(AssetName(fbx));
                 bool inBuild = EditorBuildSettings.scenes.Any(x => x.path == demo && x.enabled);
                 Check(File.Exists(demo) && inBuild, "Demo scene (open + Play)", File.Exists(demo) ? $"{demo}, in build settings={inBuild}" : "missing", false);
             }
@@ -490,7 +932,7 @@ namespace Bforge.EditorTools
 
             sb.AppendLine();
             sb.AppendLine(fail == 0 ? $"**USABLE** ({warn} warning(s))" : $"**NOT USABLE**: {fail} failure(s), {warn} warning(s)");
-            var name = Path.GetFileNameWithoutExtension(fbx).Replace("_Humanoid", "");
+            var name = AssetName(fbx);
             var rp = $"{Root}/Reports/{name}_usability.md";
             File.WriteAllText(rp, sb.ToString(), new UTF8Encoding(false));
             AssetDatabase.ImportAsset(rp);

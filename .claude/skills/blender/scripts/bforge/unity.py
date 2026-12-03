@@ -278,7 +278,7 @@ def _bake_modifiers(objs, armatures) -> list:
 
 
 def export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None = None,
-           rig_mode: str = "baked") -> str:
+           rig_mode: str = "baked", clips: bool | None = None) -> str:
     """Unity 용 FBX. objects=None 이면 씬 전체.
 
     humanoid=True(또는 None 이면 'Hips' 본 자동 감지) → 파일명에 '_Humanoid' 를 붙여 임포터가 첫 임포트부터
@@ -289,16 +289,15 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
                  FBX 루트 회전 0, 데이터는 Y-up·정면 +Z. (Unity 측 bakeAxisConversion 은 끔 — 임포터가 처리)
       'classic': 이전 방식 (루트에 X 90° 가 남고, bakeAxisConversion 시 정면이 −Z 로 뒤집히는 것이 실측됨)
     정적 메쉬는 bake_space_transform(Apply Transform) 사용 — 실측 정상.
-    애니메이션: NLA 대신 활성 액션 1개, 키 단순화 0 (단순화는 접지 발 미끄러짐을 유발).
+    애니메이션: 활성 액션 1개, 키 단순화 0 (단순화는 접지 발 미끄러짐을 유발).
+    clips (None=자동): 아마추어에 arm['bforge_clips'] (creature.* 가 기록) 가 2개 이상이면 클립마다 NLA 스트립을 만들어
+      FBX 테이크 N개(idle·move·attack…)로 내보냄. 비-휴머노이드 리그는 '_Generic' 접미사 → Unity Generic + 축 변환 중복 방지.
     """
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     cand = objects if objects is not None else list(bpy.context.scene.objects)
     if humanoid is None:
         humanoid = any(o.type == "ARMATURE" and "Hips" in o.data.bones for o in cand)
-    stem, ext = os.path.splitext(path)
-    if humanoid and not stem.endswith("_Humanoid"):
-        path = f"{stem}_Humanoid{ext}"
     if objects is not None:
         sel = []
         for o in objects:
@@ -308,6 +307,14 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
     else:
         sel = [o for o in bpy.context.scene.objects if o.type in ("MESH", "ARMATURE", "EMPTY")]
     rigged = any(o.type == "ARMATURE" or (o.animation_data and o.animation_data.action) for o in sel)
+    has_arm = any(o.type == "ARMATURE" for o in sel)
+    stem, ext = os.path.splitext(path)
+    if humanoid and not stem.endswith("_Humanoid"):
+        path = f"{stem}_Humanoid{ext}"
+    elif has_arm and not humanoid and rig_mode == "baked" and not stem.endswith("_Generic"):
+        path = f"{stem}_Generic{ext}"
+    clip_arms = [o for o in sel if o.type == "ARMATURE" and len(o.get("bforge_clips", {})) > 1]
+    use_clips = animation and (bool(clip_arms) if clips is None else bool(clips))
     kw = dict(filepath=path, use_selection=True, apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
               axis_forward="-Z", axis_up="Y", use_mesh_modifiers=apply_modifiers, mesh_smooth_type="FACE",
               use_tspace=True, add_leaf_bones=False, primary_bone_axis="Y", secondary_bone_axis="X",
@@ -339,7 +346,25 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
         for d in dups:
             if d.type != "ARMATURE" and d.name in bone_names:
                 d.name = d.name + "_Mesh"
-        if humanoid and animation:
+        if use_clips:                               # 클립별 NLA 스트립 → FBX 테이크
+            for d in dups:
+                info = d.get("bforge_clips")
+                if d.type != "ARMATURE" or not info:
+                    continue
+                ad = d.animation_data_create()
+                ad.action = None
+                for name, ci in info.items():
+                    act = bpy.data.actions.get(ci["action"])
+                    if act is None:
+                        continue
+                    tr = ad.nla_tracks.new()
+                    tr.name = name
+                    st = tr.strips.new(name, int(ci["frames"][0]), act)
+                    st.name = name
+                    if hasattr(st, "action_slot") and st.action_slot is None and len(getattr(act, "slots", [])):
+                        st.action_slot = act.slots[0]
+            kw["bake_anim_use_nla_strips"] = True
+        elif humanoid and animation:
             for d in dups:
                 if d.type == "ARMATURE":
                     act = _fk_humanoid(d)
@@ -407,6 +432,185 @@ def bake_variant(src, frame: int, name: str | None = None, armature=None, materi
         for m in materials:
             me.materials.append(m)
     return o
+
+
+def _ensure_uv(o, margin=0.02):
+    if o.data.uv_layers:
+        return
+    select_only([o])
+    with bpy.context.temp_override(**override(o, [o])):
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(island_margin=margin)
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+
+_SOCKETS = {"albedo": "Base Color", "metallic": "Metallic", "roughness": "Roughness", "emission": "Emission Color",
+            "emstr": "Emission Strength"}
+EMISSION_NORM = 10.0   # 발광 세기 정규화: 텍스처 = 색 × (세기 / 10), Unity 재질 _EmissionColor = 흰색 × 10
+
+
+def _bake_pass(o, img, kind: str, margin: int):
+    """kind: albedo|metallic|roughness|emission (Principled 입력을 Emission 으로 잠시 연결해 EMIT 베이크) | normal."""
+    restore = []
+    for slot in o.material_slots:
+        m = slot.material
+        if m is None or not m.use_nodes:
+            continue
+        nt = m.node_tree
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = img
+        nt.nodes.active = tex
+        rec = {"nt": nt, "tmp": [tex], "links": []}
+        if kind != "normal":
+            out = next((n for n in nt.nodes if n.bl_idname == "ShaderNodeOutputMaterial" and n.is_active_output), None)
+            bsdf = next((n for n in nt.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"), None)
+            em = nt.nodes.new("ShaderNodeEmission")
+            rec["tmp"].append(em)
+            src = bsdf.inputs.get(_SOCKETS[kind]) if bsdf else None
+            if src is None:   # Principled 이 없는 재질: 대표값
+                from .unity_kit import material_info
+                mi = material_info(m)
+                v = {"albedo": mi["base_color"][:3], "metallic": [mi["metallic"]] * 3,
+                     "roughness": [mi["roughness"]] * 3, "emission": mi["emission"],
+                     "emstr": [min(1.0, mi["emission_strength"] / EMISSION_NORM)] * 3}[kind]
+                em.inputs["Color"].default_value = (*v, 1)
+            elif src.is_linked:
+                nt.links.new(src.links[0].from_socket, em.inputs["Color"])
+            else:
+                dv = src.default_value
+                if kind == "emstr":
+                    dv = dv / EMISSION_NORM
+                em.inputs["Color"].default_value = tuple(dv) if hasattr(dv, "__len__") else (dv, dv, dv, 1)
+            em.inputs["Strength"].default_value = 1.0 / EMISSION_NORM if (kind == "emstr" and src is not None and src.is_linked) else 1.0
+            if out is not None:
+                old = out.inputs["Surface"].links[0].from_socket if out.inputs["Surface"].is_linked else None
+                rec["links"].append((out, old))
+                nt.links.new(em.outputs[0], out.inputs["Surface"])
+        restore.append(rec)
+    select_only([o])
+    with bpy.context.temp_override(**override(o, [o])):
+        bpy.ops.object.bake(type="NORMAL" if kind == "normal" else "EMIT", margin=margin, use_clear=True,
+                            normal_space="TANGENT")
+    for rec in restore:
+        nt = rec["nt"]
+        for out, old in rec["links"]:
+            if old is not None:
+                nt.links.new(old, out.inputs["Surface"])
+        for n in rec["tmp"]:
+            nt.nodes.remove(n)
+
+
+def bake_textures(objs, out_dir: str, size: int = 1024, margin: int = 8, assign: bool = True) -> dict:
+    """절차적 재질 → 게임 텍스처 (오브젝트별 아틀라스 1장): <obj>_albedo.png(sRGB), _normal.png(탄젠트),
+    _ms.png(R=metallic, A=smoothness — Unity MetallicGlossMap), 발광이 있으면 _emission.png.
+    UV 가 없으면 Smart UV Project. assign=True 면 오브젝트 재질을 굽힌 재질 '<obj>_Baked' 하나로 교체
+    (material['bforge_tex'] → unity_kit 매니페스트 → BforgeKit 이 Unity 재질에 연결). 반환 {obj: {pass: 파일명}}.
+    out_dir 은 FBX 와 같은 폴더로 (매니페스트의 파일명이 FBX 폴더 기준)."""
+    import numpy as np
+    sc = bpy.context.scene
+    os.makedirs(out_dir, exist_ok=True)
+    prev = {"engine": sc.render.engine, "samples": sc.cycles.samples}
+    arms = {m.object for o in objs for m in o.modifiers if m.type == "ARMATURE" and m.object}
+    poses = [(a, a.data.pose_position) for a in arms]
+    for a, _ in poses:
+        a.data.pose_position = "REST"
+    sc.render.engine = "CYCLES"
+    sc.cycles.samples = 4
+    result = {}
+
+    def save(img, fname):
+        img.filepath_raw = os.path.join(out_dir, fname)
+        img.file_format = "PNG"
+        img.save()
+        return fname
+    try:
+        for o in objs:
+            if o.type != "MESH" or not o.material_slots:
+                continue
+            _ensure_uv(o)
+            has_em = False
+            for slot in o.material_slots:
+                m = slot.material
+                b = next((n for n in m.node_tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"), None) \
+                    if m and m.use_nodes else None
+                es = b.inputs.get("Emission Strength") if b else None
+                if es is not None and (es.is_linked or es.default_value > 0):
+                    has_em = True
+            imgs, files = {}, {}
+            for kind in ("albedo", "normal", "metallic", "roughness") + (("emission", "emstr") if has_em else ()):
+                img = bpy.data.images.new(f"{o.name}_{kind}", size, size, alpha=False, float_buffer=kind == "emission")
+                img.colorspace_settings.name = "sRGB" if kind == "albedo" else "Non-Color"
+                _bake_pass(o, img, kind, margin)
+                imgs[kind] = img
+            files["tex_albedo"] = save(imgs["albedo"], f"{o.name}_albedo.png")
+            files["tex_normal"] = save(imgs["normal"], f"{o.name}_normal.png")
+            px = lambda im: np.array(im.pixels[:], dtype=np.float32).reshape(size, size, 4)  # noqa: E731
+            if has_em:   # 색(선형, float) × 세기/10 → sRGB 8비트
+                col, st = px(imgs.pop("emission")), px(imgs.pop("emstr"))
+                lin = np.clip(col[..., :3] * st[..., :1], 0, 1)
+                srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1 / 2.4) - 0.055)
+                ei = bpy.data.images.new(f"{o.name}_emission", size, size, alpha=False)
+                ei.pixels.foreach_set(np.concatenate([srgb, np.ones((size, size, 1))], -1).astype(np.float32).ravel())
+                files["tex_emission"] = save(ei, f"{o.name}_emission.png")
+                ei.colorspace_settings.name = "sRGB"
+                imgs["emission"] = ei
+            met, rough = px(imgs["metallic"]), px(imgs["roughness"])
+            ms = bpy.data.images.new(f"{o.name}_ms", size, size, alpha=True)
+            ms.colorspace_settings.name = "Non-Color"
+            arr = np.zeros((size, size, 4), np.float32)
+            arr[..., 0] = arr[..., 1] = arr[..., 2] = met[..., 0]
+            arr[..., 3] = 1.0 - rough[..., 0]
+            ms.pixels.foreach_set(arr.ravel())
+            files["tex_metal_smooth"] = save(ms, f"{o.name}_ms.png")
+            for im in (imgs.pop("metallic"), imgs.pop("roughness")):
+                bpy.data.images.remove(im)
+            imgs["ms"] = ms
+            if assign:
+                _assign_baked(o, imgs, files, has_em)
+            result[o.name] = files
+    finally:
+        for a, pp in poses:
+            a.data.pose_position = pp
+        sc.render.engine, sc.cycles.samples = prev["engine"], prev["samples"]
+    return result
+
+
+def _assign_baked(o, imgs, files, has_em):
+    m = bpy.data.materials.new(f"{o.name}_Baked")
+    m.use_nodes = True
+    nt = m.node_tree
+    b = next(n for n in nt.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled")
+
+    def tex(img, loc):
+        n = nt.nodes.new("ShaderNodeTexImage")
+        n.image = img
+        n.location = loc
+        return n
+    ta = tex(imgs["albedo"], (-600, 300))
+    nt.links.new(ta.outputs["Color"], b.inputs["Base Color"])
+    tm = tex(imgs["ms"], (-600, 0))
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(tm.outputs["Color"], sep.inputs[0])
+    nt.links.new(sep.outputs[0], b.inputs["Metallic"])
+    inv = nt.nodes.new("ShaderNodeMath")
+    inv.operation = "SUBTRACT"
+    inv.inputs[0].default_value = 1.0
+    nt.links.new(tm.outputs["Alpha"], inv.inputs[1])
+    nt.links.new(inv.outputs[0], b.inputs["Roughness"])
+    tn = tex(imgs["normal"], (-600, -300))
+    nm = nt.nodes.new("ShaderNodeNormalMap")
+    nt.links.new(tn.outputs["Color"], nm.inputs["Color"])
+    nt.links.new(nm.outputs["Normal"], b.inputs["Normal"])
+    if has_em:
+        te = tex(imgs["emission"], (-600, -600))
+        nt.links.new(te.outputs["Color"], b.inputs["Emission Color"])
+        b.inputs["Emission Strength"].default_value = EMISSION_NORM
+    m["bforge_tex"] = dict(files)
+    m["bforge_emission_strength"] = float(EMISSION_NORM if has_em else 0.0)
+    o.data.materials.clear()
+    o.data.materials.append(m)
+    o.data.polygons.foreach_set("material_index", [0] * len(o.data.polygons))
 
 
 def install_editor_script(unity_project: str) -> str:
