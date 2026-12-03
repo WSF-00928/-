@@ -184,7 +184,8 @@ def gait(arm, speed=1.5, gait_kind="walk", cycles=1, lift=None) -> dict:
                 "feet": feet}
     frames = n * cycles + 1
     bake_clip(arm, "move", frames, fn, loop=True,
-              meta={"speed_mps": speed, "stride_m": round(stride, 3), "period_s": round(T, 3), "gait": gait_kind})
+              meta={"speed_mps": speed, "stride_m": round(stride, 3), "period_s": round(T, 3), "gait": gait_kind,
+                    "leg_m": round(leg, 3)})
     slide = foot_slide(arm, "move", duty, phase, T)
     clips = clip_info(arm)
     clips["move"] = {**clips["move"], "foot_slide_m": slide}

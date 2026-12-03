@@ -163,16 +163,19 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 | 체급(높이 m)·동작 템포(예비동작/회복 s)·이동 속도 | 페르소나 (사진엔 절대 크기·시간이 없음) | `persona.design` |
 | 지형 고저차·식생 밀도·아레나 반경·지형 팔레트 | 페르소나 서식지 | `persona.design()["terrain"]` |
 
-1. 입력: 정면 사진(단색/투명 배경 권장) + 페르소나 JSON
-   `{"name","kind":"boss|elite|minion","body":"quadruped|biped","role":"brute|...","element","traits":[...],"scale","habitat"}`.
+1. 입력: 정면(+가능하면 측면) 사진(단색/투명 배경 권장) + 페르소나 JSON
+   `{"name","kind":"boss|elite|minion","body":"quadruped|biped","role":"brute|...","element","traits":[...],"scale","habitat",
+   "story":"자유 서술","reference":{"front":"...png","side":"...png"}}`.
+   `story` 는 키워드로 해석돼 규칙에 근거가 남는다 (느림/육중 → 보행 Fr ×0.7, 빠름 → ×1.6, 고대/분노 → trait, 빛남 → 강조색 발광, 신호/예고 → 예비동작 ×1.1).
    사진이 없으면 사용자에게 받거나, 대체 컨셉을 만들 땐 파일명에 `_TEST` 를 붙이고 보고에 "대체 레퍼런스"라고 명시.
 2. `spec = persona.design(P, reference=ref.analyze(photo))` → `spec["rules"]` (모든 결정의 근거) 를 사용자에게 공유.
-3. 형태를 **파라미터 함수**로 만들고 `ref.snapshot([obj], png, view="front")` → `ref.compare(ref_a, png)` 점수로
-   좌표 하강 (몇 개 파라미터 × ±15 % → ±7 %). 통과 기준: ΔE ≤ 12, IoU ≥ 0.75, 행 프로파일 ≤ 0.08, 종횡비 ≤ 0.10.
+3. 형태를 **파라미터 함수**로 만들고 `ref.snapshot([obj], png, view="front")` (+ 측면 사진이 있으면 `view="side"`) →
+   `ref.compare` 점수(뷰 평균)로 좌표 하강 (폭·높이·머리·몸 길이 등 × ±15 % → ±7 %). 몸 길이는 측면에서만 보인다. 통과 기준: ΔE ≤ 12, IoU ≥ 0.75, 행 프로파일 ≤ 0.08, 종횡비 ≤ 0.10.
    색이 남으면 `ref.color_gains(ref_a, png, [primary, secondary])` 배율을 재질 색에 곱해 1~3회 반복.
    그 뒤 균일 스케일로 체급 높이에 맞춤 (비율 유지).
 4. 리그·클립: `creature.quadruped(...)` + `rig.skin(body, arm, "distance")` + `creature.all_clips(arm, spec["clips"])`
-   (idle/move/attack/roar/hit/death, 발 미끄럼 0 설계·측정). `persona.check(spec, [arm], snapshot=, clips=)` 가 전부 PASS 여야 함.
+   (idle/move/attack/roar/hit/death, 발 미끄럼 0 설계·측정). 이동 속도는 v = √(Fr·g·다리) — 역할별 Froude 로 다리 길이에 묶어
+   거대 보스가 종종걸음이 되지 않게 함 (검사 "보행 Froude"). `persona.check(spec, [arm], snapshot=, clips=)` 가 전부 PASS 여야 함.
    **몸 메쉬 이름 ≠ 아마추어 이름** (같으면 아마추어가 `.001` 이 되어 FBX 노드명이 바뀜).
 5. `unity.bake_textures([body], OUT_U)` (albedo·normal·metal/smooth·emission PNG) → `unity.export(..., rig_mode="baked")`
    → 클립이 2개 이상인 비휴머노이드는 **`<Name>_Generic.fbx`** (클립당 FBX 테이크) → `unity_kit.write_manifest(fbx, arm)` (v2: rig·clips).
@@ -187,9 +190,10 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
    ```
    보스 보고서: Generic 아바타·루트모션 노드·클립별 길이/루프·Animator 상태(Speed/Attack/Roar/Hit/Dead)·
    **실제 Animator 재생 변위**(이동 클립 속도·+Z, 액션 클립 제자리 ≤ 5 cm)·텍스처. 지형 보고서: 해상도·크기·고저차·
-   레이어·스플랫 합 1·**층 비율 Blender 일치**·소품 수·아레나 씬 `<T>_Arena.unity` (보스 + `BforgeStateDemo`).
+   레이어·스플랫 합 1·**층 비율 Blender 일치**·소품 수·**발광 층 글로우 오버레이**·아레나 씬 `<T>_Arena.unity` (보스 + `BforgeStateDemo`).
 8. 아레나 씬 Play → idle→attack→roar→hit 순환·위치 고정 확인 (unity-mcp 캡처).
-   한계: Unity Terrain 레이어엔 발광이 없어 용암 빛은 밝은 레이어 색으로 근사 (필요 시 발광 데칼/파티클 추가).
+   Unity Terrain 레이어엔 발광이 없으므로 BuildTerrain 이 발광 층(용암) 위에 가산 발광 오버레이 메쉬(가중치 = 투명도, HDR 색)와
+   점광원 몇 개를 자동 생성한다 (URP / Built-in 모두).
 
 ## 레퍼런스 (필요한 것만 열람)
 

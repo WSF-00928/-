@@ -36,6 +36,46 @@ ROLE_TEMPO = {"brute": ((0.8, 1.3), (0.6, 1.2), 1.4), "tank": ((0.9, 1.5), (0.8,
               "caster": ((0.6, 1.0), (0.4, 0.8), 1.6), "guardian": ((0.8, 1.2), (0.6, 1.0), 1.2),
               "support": ((0.5, 0.9), (0.4, 0.8), 2.0), "summoner": ((0.7, 1.1), (0.5, 0.9), 1.5)}
 
+# 역할 → 이동 Froude 수 Fr = v² / (g · 다리 길이). 동물 보행 관례: 걷기 0.1–0.25, 속보 0.4–1, 달리기 > 1.
+# 속도를 다리 길이에 묶어야 거대 보스가 '종종걸음'(짧은 주기)이 되지 않는다.
+ROLE_FROUDE = {"brute": 0.12, "tank": 0.10, "guardian": 0.15, "caster": 0.25, "support": 0.3, "summoner": 0.25,
+               "agile": 0.9, "assassin": 1.0}
+LEG_OF_HEIGHT = {"quadruped": 0.40, "biped": 0.47, "hexapod": 0.45, "serpent": 0.3}
+G = 9.81
+
+# story 문장 → 측정 가능한 조정 (키워드는 한국어/영어). 각 항목: (키워드들, 효과, 설명)
+#   froude ×k, windup ×k, traits 추가, emissive(강조색 발광 필수)
+STORY_CUES = [
+    (("느리", "느린", "느릿", "육중", "무거", "굼뜬", "slow", "lumber", "heavy", "ponderous"),
+     {"froude": 0.7, "windup": 1.1}, "느림/육중 → 보행 Fr ×0.7, 예비동작 ×1.1"),
+    (("빠르", "빠른", "날렵", "재빠", "민첩", "swift", "fast", "quick", "nimble"),
+     {"froude": 1.6, "windup": 0.85}, "빠름/날렵 → 보행 Fr ×1.6, 예비동작 ×0.85"),
+    (("천 년", "천년", "고대", "태고", "오래된", "ancient", "primordial", "elder"),
+     {"traits": ["ancient"]}, "고대 → trait ancient"),
+    (("분노", "격노", "광폭", "wrath", "rage", "fury"), {"traits": ["wrathful"]}, "분노 → trait wrathful"),
+    (("교활", "간사", "cunning", "sly"), {"traits": ["cunning"]}, "교활 → trait cunning"),
+    (("빛나", "발광", "타오르", "숨쉬듯", "glow", "shine", "pulse"), {"emissive": True}, "빛남 → 강조색 발광 필수"),
+    (("신호", "예고", "전조", "telegraph", "warning"), {"windup": 1.1}, "공격 예고 강조 → 예비동작 ×1.1"),
+]
+
+
+def parse_story(text: str) -> tuple[dict, list[str]]:
+    """story → (효과 합성, 근거 목록). 키워드 일치만 사용 (재현 가능, 보고서에 근거 표시)."""
+    low = (text or "").lower()
+    eff = {"froude": 1.0, "windup": 1.0, "traits": [], "emissive": False}
+    why = []
+    for keys, e, label in STORY_CUES:
+        hit = next((k for k in keys if k in low), None)
+        if hit is None:
+            continue
+        why.append(f"story '{hit}' → {label}")
+        eff["froude"] *= e.get("froude", 1.0)
+        eff["windup"] *= e.get("windup", 1.0)
+        eff["traits"] += e.get("traits", [])
+        eff["emissive"] |= e.get("emissive", False)
+    return eff, why
+
+
 # 서식지 → 지형 (팔레트, 고저차 m, 식생 밀도/100 m², 거칠기)
 HABITAT = {"volcano": (["#2a2522", "#4a3a33", "#7a3a1c", "#ff6a1a"], 18, 0.2, 0.75),
            "forest": (["#3d4a2a", "#5a6b35", "#6e5638", "#8a9a5b"], 10, 6.0, 0.5),
@@ -73,6 +113,9 @@ def design(p: dict, reference: dict | None = None) -> dict:
     role = p.get("role", "brute")
     kind = p.get("kind", "boss")
     rules = []
+    story, story_why = parse_story(p.get("story", ""))
+    rules += story_why
+    traits += [t for t in story["traits"] if t not in traits]
     votes = [SHAPE_OF[t] for t in traits if t in SHAPE_OF] + [ROLE_SHAPE.get(role, "square")] * 2
     shape = max(("square", "triangle", "circle"), key=votes.count)
     rules.append(f"형태 언어 = {shape} (성격 {traits} + 역할 {role} 다수결)")
@@ -104,13 +147,20 @@ def design(p: dict, reference: dict | None = None) -> dict:
                {"role": "accent", "hex": accent, "share": 0.1, "emissive": kind == "boss"}]
     rules.append(f"60-30-10 팔레트 {primary}/{secondary}/{accent} — 강조색은 약점·텔레그래프에만 (가독성)")
 
-    tele, rec, spd = ROLE_TEMPO.get(role, ROLE_TEMPO["brute"])
+    tele, rec, _ = ROLE_TEMPO.get(role, ROLE_TEMPO["brute"])
     if "agile" in traits or "feral" in traits:
         tele = (tele[0] * 0.8, tele[1] * 0.8)
-    clips = {"idle": {"loop": True}, "move": {"loop": True, "speed_mps": round(spd * scale ** 0.5, 2)},
+    if story["windup"] != 1.0:
+        tele = (round(tele[0] * story["windup"], 2), round(tele[1] * story["windup"], 2))
+    leg = height * LEG_OF_HEIGHT.get(body, 0.45)
+    fr = ROLE_FROUDE.get(role, 0.2) * story["froude"]
+    speed = round((fr * G * leg) ** 0.5, 2)
+    clips = {"idle": {"loop": True}, "move": {"loop": True, "speed_mps": speed, "froude": (round(fr * 0.6, 3), round(fr * 1.5, 3))},
              "attack": {"windup_s": tele, "recover_s": rec}, "roar": {"duration_s": (1.2, 2.5)},
              "hit": {"duration_s": (0.25, 0.6)}, "death": {"duration_s": (1.5, 3.5)}}
-    rules.append(f"역할 {role} → 공격 예비동작 {tele[0]:.2f}–{tele[1]:.2f}s, 이동 {clips['move']['speed_mps']} m/s (체급^0.5)")
+    rules.append(f"역할 {role} → 공격 예비동작 {tele[0]:.2f}–{tele[1]:.2f}s")
+    rules.append(f"보행 Froude {fr:.3f} × 다리 ≈ {leg:.2f} m ({body} 키의 {LEG_OF_HEIGHT.get(body, 0.45):.0%}) → "
+                 f"이동 {speed} m/s (v = √(Fr·g·L), 거대할수록 느린 걸음 주기)")
 
     if reference is not None:
         import numpy as np
@@ -129,7 +179,10 @@ def design(p: dict, reference: dict | None = None) -> dict:
                 rules.append(f"레퍼런스 우선 실루엣 {key}: 사진 {val:.2f} 가 형태 언어 기본값 {lo}–{hi} 밖 → 목표 {sil[key]}")
     spec = {"persona": p, "shape": shape, "palette": palette, "rules": rules, "clips": clips,
             "targets": {"height_m": (round(height * 0.9, 2), round(height * 1.1, 2)), "silhouette": sil,
-                        "accent_share": (0.01, 0.15), "value_contrast": 25.0}}
+                        "accent_share": (0.01, 0.15), "value_contrast": 25.0},
+            "story": {"effects": story, "cues": story_why}}
+    if story["emissive"]:
+        spec["palette"][2]["emissive"] = True
     if p.get("habitat"):
         pal, relief, veg, rough = HABITAT.get(p["habitat"], HABITAT["ruins"])
         spec["terrain"] = {"palette": pal, "relief_m": relief, "vegetation_per_100m2": veg, "roughness": rough,
@@ -191,12 +244,19 @@ def check(spec: dict, objs=None, snapshot: str | None = None, clips: dict | None
             if got is None:
                 row(f"클립 {name}", False, "없음")
                 continue
+            if name == "move" and "leg_m" in got and "froude" in want:
+                fr = got["speed_mps"] ** 2 / (G * got["leg_m"])
+                lo, hi = want["froude"]
+                row("보행 Froude (체급 감)", lo <= fr <= hi,
+                    f"{fr:.3f} (목표 {lo}–{hi}), 다리 {got['leg_m']:.2f} m, 걸음 주기 {got.get('period_s', 0):.2f} s")
             for key, rng in want.items():
+                if key == "froude":
+                    continue
                 if isinstance(rng, tuple) and key in got:
                     row(f"클립 {name}.{key}", rng[0] - 1e-6 <= got[key] <= rng[1] + 1e-6, f"{got[key]:.2f} (목표 {rng[0]:.2f}–{rng[1]:.2f})")
                 elif key == "speed_mps" and key in got:
                     row(f"클립 {name}.speed", abs(got[key] - rng) <= rng * 0.2, f"{got[key]:.2f} m/s (목표 {rng} ±20%)")
-            if not any(isinstance(v, tuple) or k == "speed_mps" for k, v in want.items()):
+            if not any(isinstance(v, tuple) or k == "speed_mps" for k, v in want.items() if k != "froude"):
                 row(f"클립 {name}", True, "있음")
     if terrain and "terrain" in spec:
         st = spec["terrain"]

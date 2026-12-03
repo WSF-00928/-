@@ -231,6 +231,18 @@ def _persona():
     assert sr["palette"][2]["hex"] != sp["palette"][2]["hex"] or "레퍼런스" in " ".join(sr["rules"])
 t("persona.design(+reference)", _persona)
 
+def _story_froude():
+    slow = persona.design({**P, "story": "천 년을 잠든 느리고 육중한 거북, 균열이 빛나면 공격 신호"})
+    base = persona.design(P)
+    assert slow["clips"]["move"]["speed_mps"] < base["clips"]["move"]["speed_mps"]          # 느림 → Fr ×0.7
+    assert slow["clips"]["attack"]["windup_s"][0] > base["clips"]["attack"]["windup_s"][0]  # 예고 → 예비동작 ↑
+    assert slow["palette"][2]["emissive"] and len(slow["story"]["cues"]) >= 3
+    fast = persona.design({**P, "role": "agile", "story": "swift"})
+    leg = fast["targets"]["height_m"][1] / 1.1 * 0.40
+    fr = fast["clips"]["move"]["speed_mps"] ** 2 / (9.81 * leg)
+    assert 0.9 < fr < 2.0, fr                                                                 # v = √(Fr·g·L)
+t("persona.story+froude", _story_froude)
+
 def _creature():
     arm = creature.quadruped("STBeast", shoulder_h=1.0, body_len=1.6, width=0.8, loc=(0, 40, 0))
     rb = arm.data.bones["root"]
@@ -238,13 +250,23 @@ def _creature():
     clips = creature.all_clips(arm, persona.design(P)["clips"])
     assert {"idle", "move", "attack", "roar", "hit", "death"} <= set(clips)
     assert clips["move"]["foot_slide_m"] <= 0.03, clips["move"]["foot_slide_m"]
+    assert clips["move"]["leg_m"] > 0 and clips["move"]["period_s"] > 0.5                  # 거대 보스 = 느린 걸음 주기
     rep = persona.check(persona.design(P), clips=clips)
+    assert any(r["check"].startswith("보행 Froude") and r["pass"] for r in rep["rows"]), persona.table(rep)
     assert all(r["pass"] for r in rep["rows"] if "클립" in r["check"]), persona.table(rep)
     body = geo.cube("STBeastBody", size=(0.8, 1.6, 0.6), loc=(0, 40, 0.9))
     rig.skin(body, arm, "distance")
     return arm, body
 _cr = {}
 t("creature.quadruped+clips", lambda: _cr.update(zip(("arm", "body"), _creature())))
+
+def _side_snapshot():   # 측면 스냅샷은 위가 위 (카메라 롤): 길쭉한 몸은 가로로 길게 나와야 함
+    o = geo.cube("STLong", size=(0.4, 2.0, 0.6), loc=(0, -40, 0.3))
+    a = ref.analyze(ref.snapshot([o], os.path.join(TMP, "side.png"), view="side", res=128, samples=4))
+    f = ref.analyze(ref.snapshot([o], os.path.join(TMP, "front.png"), view="front", res=128, samples=4))
+    bpy.data.objects.remove(o)
+    assert a["aspect"] > 2.5 and f["aspect"] < 1.0, (a["aspect"], f["aspect"])
+t("ref.snapshot side orientation", _side_snapshot)
 
 def _bake_tex():
     body = _cr["body"]

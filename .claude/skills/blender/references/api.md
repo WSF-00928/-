@@ -453,7 +453,7 @@ unity_kit.install_terrain(unity_project: str, terrain_manifest: str) -> dict
 
 ```python
 ref.analyze(path, k=5) -> dict      # palette[{hex,share,lab}] (Lab k-means, 배경 제외)·aspect·coverage·profile(64행 폭)·bbox
-ref.snapshot(objs, path, view="front"|"side"|"back"|"top", res=512, samples=16, lighting="flat", frame=None)
+ref.snapshot(objs, path, view="front"|"side"|"left"|"back"|"three_quarter"|"top", res=512, samples=16, lighting="flat", frame=None)
     # 정사영·투명 배경 렌더 (씬 설정 복원). lighting="flat" = 조명 영향 최소(색 비교용).
 ref.compare(ref, cand, diff_path=None, thresh=None) -> dict
     # metrics{palette_de, iou(좌우 반전 허용), profile_err, aspect_err}·pass·all_pass·score(0~1)·hints(한국어 수정 힌트).
@@ -472,7 +472,11 @@ persona.design(p: dict, reference: dict | None=None) -> spec
     #       clips{idle,move{speed_mps},attack{windup_s,recover_s},roar,hit,death}, targets{height_m, silhouette, accent_share,
     #       value_contrast}, terrain{palette, relief_m, vegetation_per_100m2, roughness, arena_radius_m}.
     # reference(ref.analyze) 를 주면 팔레트·실루엣은 사진 값 우선 (규칙에 "레퍼런스 우선" 기록).
+    # story(자유 서술) → persona.parse_story 키워드 효과 (STORY_CUES 표) — spec["story"]{effects, cues}, 규칙에 근거 기록.
+    # move.speed_mps = √(Fr·g·L): Fr = ROLE_FROUDE[role] × story, L = 키 × LEG_OF_HEIGHT[body]; clips.move.froude = 허용 범위.
+persona.parse_story(text) -> (effects{froude, windup, traits, emissive}, why[])
 persona.check(spec, objs=None, snapshot=None, clips=None, terrain=None) -> {rows[{check,pass,detail}], all_pass, failed}
+    # clips.move 에 leg_m(creature.gait 기록)이 있으면 "보행 Froude" 검사 (걸음 주기 표시).
 persona.table(rep) -> str          # 마크다운 표
 ```
 

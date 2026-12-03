@@ -12,6 +12,7 @@
  "habitat": "volcano",
  "story": "칼데라 바닥에서 천 년을 잠든 용암 거북. 등껍질 균열로 마그마가 숨쉬듯 빛나고, 느리지만 내려찍기 한 번에 바닥이 갈라진다. 균열(약점)이 빛날 때가 공격 신호.",
  "reference": {
-  "front": "magmaw_front_TEST.png"
+  "front": "magmaw_front_TEST.png",
+  "side": "magmaw_side_TEST.png"
  }
 }

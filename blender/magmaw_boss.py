@@ -24,6 +24,8 @@ with open(os.path.join(REF_DIR, "magmaw_persona.json"), encoding="utf-8") as f:
     P = json.load(f)
 REF_FRONT = os.path.join(REF_DIR, P["reference"]["front"])
 ref_a = ref.analyze(REF_FRONT)
+REF_SIDE = os.path.join(REF_DIR, P["reference"]["side"]) if P["reference"].get("side") else None
+ref_s = ref.analyze(REF_SIDE) if REF_SIDE else None        # 측면: 몸 길이·머리/꼬리 비율 (정면에선 안 보임)
 spec = persona.design(P, reference=ref_a)             # 사진 = 팔레트·실루엣 우선, 페르소나 = 크기·템포·지형
 PAL = {c["role"]: c["hex"] for c in spec["palette"]}
 set_frames(1, 120, fps=30)
@@ -76,21 +78,21 @@ EYE.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value
 
 
 # ------------------------------------------------------------------ 형태 (파라미터화)
-def build(wx=1.0, sh=1.0, head=1.0, name="MagmawBody"):        # 메쉬 이름 ≠ 아마추어 이름 (FBX 노드명 충돌 → .001)
+def build(wx=1.0, sh=1.0, head=1.0, ln=1.0, name="MagmawBody"):        # 메쉬 이름 ≠ 아마추어 이름 (FBX 노드명 충돌 → .001)
     parts = []
     shell = geo.sphere("Shell", radius=1.0, segments=40, rings=20)
-    geo.deform_verts(shell, lambda v: Vector((v.x * 1.32 * wx, v.y * 1.5, (v.z if v.z > 0 else v.z * 0.55) * 0.78 * sh + 1.25)))
+    geo.deform_verts(shell, lambda v: Vector((v.x * 1.32 * wx, v.y * 1.5 * ln, (v.z if v.z > 0 else v.z * 0.55) * 0.78 * sh + 1.25)))
     mat.assign(shell, SHELL)
     parts.append(shell)
     import math
     for row_y in (-0.35, 0.45):
         for cx in (-0.8, -0.4, 0.0, 0.4, 0.8):
             x = cx * wx
-            top = 1.25 + 0.78 * sh * math.sqrt(max(0.0, 1 - (x / (1.32 * wx)) ** 2 - (row_y / 1.5) ** 2))
+            top = 1.25 + 0.78 * sh * math.sqrt(max(0.0, 1 - (x / (1.32 * wx)) ** 2 - (row_y / (1.5 * ln)) ** 2))
             sp = geo.cone("Spike", r1=0.16, r2=0.0, depth=0.5, segments=8, loc=(x, row_y, top + 0.15))
             mat.assign(sp, SHELL)
             parts.append(sp)
-    belly = geo.sphere("Belly", radius=1.0, segments=32, rings=16, loc=(0, 0.1, 0.95), scale=(1.05 * wx, 1.35, 0.42))
+    belly = geo.sphere("Belly", radius=1.0, segments=32, rings=16, loc=(0, 0.1, 0.95), scale=(1.05 * wx, 1.35 * ln, 0.42))
     mat.assign(belly, SKIN)
     neck = geo.tube_along("Neck", [(0, -0.9, 1.05), (0, -1.3, 1.02)], [0.34, 0.3], segments=16)
     hd = geo.sphere("Head", radius=0.44 * head, segments=24, rings=14, loc=(0, -1.5, 1.0), scale=(1.0, 1.1, 0.86))
@@ -127,26 +129,32 @@ log = []
 
 
 def evaluate(p, tag):
+    """정면(+측면) 스냅샷 → 비교. 점수 = 뷰 평균, metrics 는 뷰별."""
     o = build(**p)
     path = os.path.join(OUT, f"fit_{tag}.png")
     ref.snapshot([o], path, view="front", res=192, samples=8)
     c = ref.compare(ref_a, path)
+    if ref_s is not None:
+        ps = os.path.join(OUT, f"fit_{tag}_side.png")
+        ref.snapshot([o], ps, view="side", res=192, samples=8)
+        cs = ref.compare(ref_s, ps)
+        c = {**c, "score": (c["score"] + cs["score"]) / 2, "side": cs["metrics"]}
     clear(o)
-    log.append({"tag": tag, "params": dict(p), "score": c["score"], **c["metrics"]})
+    log.append({"tag": tag, "params": dict(p), "score": c["score"], "front": c["metrics"], "side": c.get("side")})
     return c
 
 
-params = {"wx": 1.0, "sh": 1.0, "head": 1.0}
+params = {"wx": 1.0, "sh": 1.0, "head": 1.0, "ln": 1.0}
 best = evaluate(params, "start")
-start_metrics = dict(best["metrics"])
+start_metrics = {"front": dict(best["metrics"]), "side": best.get("side")}
 for rnd in range(2):
-    for k in ("wx", "sh", "head"):
+    for k in params:
         for f in ((0.85, 1.15) if rnd == 0 else (0.93, 1.07)):
             trial = {**params, k: round(params[k] * f, 3)}
             c = evaluate(trial, f"r{rnd}_{k}_{f}")
             if c["score"] > best["score"] + 1e-4:
                 best, params = c, trial
-print("FIT start", start_metrics, "→ best", best["metrics"], "score", best["score"], "params", params)
+print("FIT start", start_metrics, "→ best", best["metrics"], best.get("side"), "score", round(best["score"], 3), "params", params)
 
 # ------------------------------------------------------------------ ③ 최종 형태 + 리그 + 클립
 body = build(**params)
@@ -183,6 +191,12 @@ for it in range(3):
     ref.snapshot([body], front, view="front", res=384, samples=16)
     final_cmp = ref.compare(ref_a, front, diff_path=os.path.join(OUT, "front_diff.png"))
 print("COLOR", [(c["iter"], c["palette_de"]) for c in color_log], "->", final_cmp["metrics"]["palette_de"], final_cmp["all_pass"])
+side_cmp = None
+if ref_s is not None:
+    side = os.path.join(OUT, "side_final.png")
+    ref.snapshot([body], side, view="side", res=384, samples=16)
+    side_cmp = ref.compare(ref_s, side, diff_path=os.path.join(OUT, "side_diff.png"))
+    print("SIDE", side_cmp["metrics"], side_cmp["all_pass"])
 arm = creature.quadruped("Magmaw", shoulder_h=1.0 * K, body_len=2.0 * K, width=1.96 * params["wx"] * K, neck_len=0.55 * K,
                          head_len=0.5 * K, tail_len=1.2 * K, tail_segments=4)
 rig.skin(body, arm, "distance")
@@ -230,7 +244,9 @@ render.setup("CYCLES", 48, (1280, 720), fps=30, view="AgX")
 
 report = {"persona": P["name"], "rules": spec["rules"], "fit": {"start": start_metrics, "final": final_cmp["metrics"],
           "score_start": log[0]["score"], "score_final": final_cmp["score"], "params": params, "passes": final_cmp["pass"],
-          "hints": final_cmp["hints"], "iterations": log, "color_correction": color_log},
+          "hints": final_cmp["hints"], "iterations": log, "color_correction": color_log,
+                  "side": side_cmp and {"final": side_cmp["metrics"], "passes": side_cmp["pass"], "score": side_cmp["score"],
+                                        "hints": side_cmp["hints"]}},
           "persona_check": check, "terrain_check": tcheck, "terrain": tstats, "clips": clips,
           "textures": tex, "fbx": fbx, "manifest": manifest, "terrain_manifest": tfiles["manifest"]}
 with open(os.path.join(OUT, "magmaw_report.json"), "w", encoding="utf-8") as f:

@@ -194,7 +194,7 @@ def snapshot(objs, path: str, view: str = "front", res: int = 512, samples: int 
         cam_data.ortho_scale = size
         cam_data.clip_end = size * 4
         cam.location = ctr + d * size * 1.5
-        cam.rotation_euler = (-d).to_track_quat("-Z", "Y" if view == "top" else "Z").to_euler()
+        cam.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()     # 카메라 로컬 Y = 화면 위 (모든 뷰)
         sc.camera = cam
         r.engine = "CYCLES"
         sc.cycles.samples = samples

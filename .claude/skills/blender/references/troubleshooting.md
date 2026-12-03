@@ -74,3 +74,6 @@
 | Unity 지형이 1층 100 % | (1) PNG 알파에 가중치 → a=0 픽셀 RGB 0 저장 (2) TerrainData 를 알파맵 설정 후 CreateAsset → 알파맵 유실 | 스플랫 RAW RGBA8 + TerrainData 먼저 CreateAsset, 검증기 "층 비율 Blender 일치" |
 | 새로 만든 오브젝트 join/선택 시 `NoneType.select_set` | 링크 직후 view_layer 미동기 | `core.select_only` 가 view_layer.update 후 None 건너뜀 |
 | 레퍼런스 PNG 가 위아래 뒤집힘 | `ref.save` 는 위 행부터 받아 Blender 순서로 뒤집어 기록 | 위 행부터 그대로 전달 (추가 `[::-1]` 금지) |
+| 측면 레퍼런스 비교가 종횡비 오차 1.2 (렌더가 90° 누움) | `ref.snapshot` 카메라 up 축을 Z 로 줘서 측면에서 롤이 틀어짐 (정면은 우연히 맞음) | up = 카메라 로컬 Y (모든 뷰), selftest `ref.snapshot side orientation` |
+| 클립을 다시 내보냈는데 Unity 클립 길이가 옛 값 (걷기 0.8 s → 0.3 s) | 저장된 `clipAnimations` 가 이전 프레임 범위를 유지 | BforgeKit 이 항상 `defaultClipAnimations`(FBX 테이크)에서 시작 |
+| 거대 보스가 종종걸음 (걸음 주기 0.3 s) | 이동 속도를 체급^0.5 로만 정해 다리 길이와 무관 | v = √(Fr·g·다리), 역할별 Froude + story 보정, 검사 "보행 Froude" |

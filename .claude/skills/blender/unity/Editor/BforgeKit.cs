@@ -265,7 +265,9 @@ namespace Bforge.EditorTools
                 var rootPath = mi.transformPaths.FirstOrDefault(p => p == m.root_bone || p.EndsWith("/" + m.root_bone));
                 if (rootPath != null) mi.motionNodeName = rootPath;
             }
-            var clips = mi.clipAnimations.Length > 0 ? mi.clipAnimations : mi.defaultClipAnimations;
+            // always start from the FBX takes: stored clipAnimations keep the OLD frame ranges after a re-export
+            // (a walk re-exported from 0.3 s to 0.8 s stayed 0.3 s)
+            var clips = mi.defaultClipAnimations;
             foreach (var c in clips)
             {
                 var bc = m.clips?.FirstOrDefault(x => x.name == ShortClip(c.takeName) || x.name == ShortClip(c.name));
@@ -585,6 +587,97 @@ namespace Bforge.EditorTools
             return AssetDatabase.LoadAssetAtPath<Texture2D>(p);
         }
 
+        // additive unlit overlay: base map = layer weight (black = invisible), HDR tint = layer color -> glows with bloom
+        static (int tris, float cover) BuildGlowOverlay(Terrain terr, float[,,] alpha, int layer, Color c, string outDir, string name)
+        {
+            var td = terr.terrainData;
+            int ar = alpha.GetLength(0), g = Mathf.Min(129, ar);
+            float W(float u, float v)
+            {
+                int x = Mathf.Clamp(Mathf.RoundToInt(u * (ar - 1)), 0, ar - 1), z = Mathf.Clamp(Mathf.RoundToInt(v * (ar - 1)), 0, ar - 1);
+                return alpha[z, x, layer];
+            }
+            var verts = new Vector3[g * g]; var uvs = new Vector2[g * g]; var w = new float[g * g];
+            for (int j = 0; j < g; j++)
+                for (int i = 0; i < g; i++)
+                {
+                    float u = i / (g - 1f), v = j / (g - 1f);
+                    verts[j * g + i] = new Vector3(u * td.size.x, td.GetInterpolatedHeight(u, v) + 0.06f, v * td.size.z);
+                    uvs[j * g + i] = new Vector2(u, v);
+                    w[j * g + i] = W(u, v);
+                }
+            var tris = new System.Collections.Generic.List<int>();
+            int cellsOn = 0;
+            for (int j = 0; j < g - 1; j++)
+                for (int i = 0; i < g - 1; i++)
+                {
+                    int a = j * g + i, b = a + 1, cc = a + g, d = cc + 1;
+                    if (Mathf.Max(Mathf.Max(w[a], w[b]), Mathf.Max(w[cc], w[d])) < 0.15f) continue;
+                    tris.AddRange(new[] { a, cc, b, b, cc, d });
+                    cellsOn++;
+                }
+            if (tris.Count == 0) return (0, 0f);
+            var mesh = new Mesh { name = $"{name}_Glow", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+            mesh.vertices = verts; mesh.uv = uvs; mesh.triangles = tris.ToArray(); mesh.RecalculateNormals(); mesh.RecalculateBounds();
+            var meshPath = $"{outDir}/{name}_Glow.asset";
+            AssetDatabase.DeleteAsset(meshPath); AssetDatabase.CreateAsset(mesh, meshPath);
+
+            var tex = new Texture2D(ar, ar, TextureFormat.RGBA32, true, true);
+            for (int z = 0; z < ar; z++)
+                for (int x = 0; x < ar; x++) { float k = Mathf.SmoothStep(0f, 1f, alpha[z, x, layer]); tex.SetPixel(x, z, new Color(k, k, k, k)); }
+            var texPath = $"{outDir}/{name}_GlowMask.png";
+            File.WriteAllBytes(texPath, tex.EncodeToPNG()); Object.DestroyImmediate(tex);
+            AssetDatabase.ImportAsset(texPath);
+            var ti = (TextureImporter)AssetImporter.GetAtPath(texPath);
+            ti.sRGBTexture = false; ti.wrapMode = TextureWrapMode.Clamp; ti.SaveAndReimport();
+            var mask = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+
+            bool urp = GraphicsSettings.currentRenderPipeline != null;
+            var sh = urp ? Shader.Find("Universal Render Pipeline/Particles/Unlit") : Shader.Find("Legacy Shaders/Particles/Additive");
+            if (sh == null) sh = Shader.Find("Unlit/Texture");
+            var m = new Material(sh) { name = $"{name}_Glow" };
+            var hdr = new Color(c.r * 3f, c.g * 3f, c.b * 3f, 1f);
+            if (urp)
+            {
+                m.SetTexture("_BaseMap", mask); m.SetColor("_BaseColor", hdr);
+                m.SetFloat("_Surface", 1f); m.SetFloat("_Blend", 2f);              // transparent, additive
+                m.SetFloat("_SrcBlend", (float)BlendMode.One); m.SetFloat("_DstBlend", (float)BlendMode.One);
+                m.SetFloat("_ZWrite", 0f);
+                m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                m.renderQueue = (int)RenderQueue.Transparent;
+            }
+            else
+            {
+                m.SetTexture("_MainTex", mask); m.SetColor("_TintColor", new Color(c.r, c.g, c.b, 1f));
+            }
+            var matPath = $"{outDir}/{name}_Glow.mat";
+            AssetDatabase.DeleteAsset(matPath); AssetDatabase.CreateAsset(m, matPath);
+
+            var go = new GameObject($"{name}_Glow", typeof(MeshFilter), typeof(MeshRenderer));
+            go.transform.SetParent(terr.transform, false);
+            go.GetComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.GetComponent<MeshRenderer>();
+            mr.sharedMaterial = m; mr.shadowCastingMode = ShadowCastingMode.Off; mr.receiveShadows = false;
+            // glow lights: a few point lights at the brightest lava blobs so nearby rocks / the boss pick up warm light
+            int lights = 0;
+            for (int j = 4; j < g - 4 && lights < 6; j += g / 4)
+                for (int i = 4; i < g - 4 && lights < 6; i += g / 4)
+                {
+                    int bi = -1; float bw = 0.6f;
+                    for (int jj = j; jj < Mathf.Min(g, j + g / 4); jj += 2)
+                        for (int ii = i; ii < Mathf.Min(g, i + g / 4); ii += 2)
+                            if (w[jj * g + ii] > bw) { bw = w[jj * g + ii]; bi = jj * g + ii; }
+                    if (bi < 0) continue;
+                    var lg = new GameObject($"{name}_GlowLight", typeof(Light));
+                    lg.transform.SetParent(go.transform, false);
+                    lg.transform.localPosition = verts[bi] + Vector3.up * 1.5f;
+                    var l = lg.GetComponent<Light>();
+                    l.type = LightType.Point; l.color = c; l.range = td.size.x / 6f; l.intensity = 2.5f; l.shadows = LightShadows.None;
+                    lights++;
+                }
+            return (tris.Count / 3, cellsOn / (float)((g - 1) * (g - 1)));
+        }
+
         public static bool BuildTerrain(string manifestPath, string prefabPath, bool dialog)
         {
             var t = JsonUtility.FromJson<BTerrain>(File.ReadAllText(manifestPath, Encoding.UTF8));
@@ -675,6 +768,7 @@ namespace Bforge.EditorTools
             bool single = Untitled();
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, single ? NewSceneMode.Single : NewSceneMode.Additive);
             GameObject terrainGo;
+            int glowTris = 0; float glowCover = 0f;
             try
             {
                 terrainGo = Terrain.CreateTerrainGameObject(td);
@@ -684,6 +778,11 @@ namespace Bforge.EditorTools
                 var rp = GraphicsSettings.currentRenderPipeline;
                 if (rp != null && rp.defaultTerrainMaterial != null) terr.materialTemplate = rp.defaultTerrainMaterial;
                 SceneManager.MoveGameObjectToScene(terrainGo, scene);
+                if (t.emissive_layer >= 0 && t.emissive_layer < layers.Length)
+                {
+                    var L = t.layers[t.emissive_layer];
+                    (glowTris, glowCover) = BuildGlowOverlay(terr, alpha, t.emissive_layer, new Color(L.color[0], L.color[1], L.color[2]), outDir, t.name);
+                }
                 var sun = new GameObject("Sun", typeof(Light));
                 var l = sun.GetComponent<Light>();
                 l.type = LightType.Directional; l.intensity = 1.1f; l.shadows = LightShadows.Soft;
@@ -771,7 +870,13 @@ namespace Bforge.EditorTools
                 }
                 Check(td2.treeInstanceCount == t.tree_count, "Props (tree instances)", $"{td2.treeInstanceCount} (expected {t.tree_count})");
                 if (t.emissive_layer >= 0)
-                    sb.AppendLine($"| NOTE | Emissive layer '{t.layers[t.emissive_layer].name}' | Unity Terrain layers have no emission: glow is approximated by the bright layer color |");
+                {
+                    // Terrain layers cannot emit -> additive emissive overlay mesh over the layer's area (weight = transparency)
+                    float lavaShare = share[t.emissive_layer] / cells;
+                    Check(glowTris > 0 && glowCover >= lavaShare * 0.8f && glowCover <= lavaShare * 3f + 0.02f,
+                          $"Emissive layer '{t.layers[t.emissive_layer].name}' glow overlay",
+                          $"{glowTris} tris, covers {glowCover:P1} of terrain (layer share {lavaShare:P1})");
+                }
             }
             var sceneOk = File.Exists(scenePath);
             Check(sceneOk, "Arena scene", sceneOk ? scenePath + (string.IsNullOrEmpty(prefabPath) ? "" : $" (+ {Path.GetFileName(prefabPath)})") : "missing");
