@@ -341,6 +341,7 @@ def stocking(name="Stocking", color: Color = "#14110f", denier: float = 20, shee
     sh.link(b, 0, mix, 2)
     sh.mat["bforge_denier"] = denier
     sh.mat["bforge_dynamic"] = int(dynamic)
+    sh.mat["bforge_color"] = list(rgba(color)[:3])          # 노드로 연결돼 FBX/추출에서 사라지는 원색 보존
     return sh.output(mix)
 
 
