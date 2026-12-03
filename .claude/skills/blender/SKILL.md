@@ -136,15 +136,19 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
    - 머리·눈·머리카락은 본 부모(`parent_type="BONE"`) + `matrix_parent_inverse` 로 붙여도 됨 (export 가 보존).
    - GN·Shrinkwrap 등 모디파이어는 export 가 축 변환 **전에** REST 포즈로 굽는다 — 직접 적용하지 말 것.
    - 시간은 클립 기준: 클립 0초 = `F0` 프레임 → `time_s = (frame - F0) / fps`.
-2. `unity_kit.install_kit("<Unity 프로젝트>", fbx)` — 런타임(TearSwap·Wind)·에디터(BforgeKit)·**임포트 후처리기**·FBX·매니페스트 복사.
+2. `unity_kit.install_kit("<Unity 프로젝트>", fbx)` — 런타임(TearSwap·Wind·FollowCamera)·에디터(BforgeKit)·**임포트 후처리기**·FBX·매니페스트 복사.
+   (빈 새 프로젝트 Built-in / 기존 URP 프로젝트 모두 첫 실행에 USABLE 확인)
 3. Unity 를 닫고 배치 검증 (종료 코드 0 = USABLE, 1 = FAIL 있음):
    ```
    Unity.exe -batchmode -projectPath <프로젝트> -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildAndValidate
              -bforgeFbx Assets/Bforge/Characters/Name_Humanoid.fbx -logFile <log> -quit
    ```
    보고서 `Assets/Bforge/Reports/<Name>_usability.md` — Humanoid·본 수·클립·루트모션 속도/방향(+Z)·루트 회전 0·
-   재질·삼각형 예산·천 고정점·찢어짐 교체·바람을 PASS/FAIL 로 표시. FAIL 이 있으면 원인을 고쳐 재실행.
-4. 가능하면 에디터(unity-mcp)에서 프리팹을 놓고 Play → Game 뷰 캡처로 걷기·천 흔들림·교체·바람 방향 육안 확인.
+   재질·삼각형 예산·천 고정점·찢어짐 교체·바람·데모 씬을 PASS/FAIL 로 표시. FAIL 이 있으면 원인을 고쳐 재실행.
+   산출물: `Assets/Bforge/Prefabs/<Name>.prefab`, **`Assets/Bforge/Scenes/<Name>_Demo.unity`** (바닥 400 m·해·따라가는 카메라,
+   빌드 설정 등록 — 열고 Play 만 누르면 됨, 이미 있으면 사용자 수정 보존).
+4. 가능하면 에디터(unity-mcp)에서 데모 씬을 열고 Play → Game 뷰 캡처로 걷기·천 흔들림·교체·바람 방향 육안 확인.
+   찢어짐은 한 번 찢어지면 루프가 돌아도 유지된다 (원단이 다시 붙지 않음).
 
 ## 레퍼런스 (필요한 것만 열람)
 

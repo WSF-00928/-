@@ -132,14 +132,14 @@ def write_manifest(fbx_path: str, armature, extra: dict | None = None) -> str:
 def install_kit(unity_project: str, fbx: str | None = None) -> dict:
     """Unity 프로젝트에 키트 설치 (+ 선택: FBX·매니페스트를 Assets/Bforge/Characters 로 복사).
 
-    Assets/Bforge/Runtime/BforgeTearSwap.cs, BforgeWind.cs   (런타임)
+    Assets/Bforge/Runtime/BforgeTearSwap.cs, BforgeWind.cs, BforgeFollowCamera.cs   (런타임)
     Assets/Bforge/Editor/BforgeKit.cs                         (프리팹 빌드·검증, 배치 모드)
     Assets/Editor/BforgeImportPostprocessor.cs                (Humanoid 판정·본 이름 매핑·축 변환 — 필수)
     """
     import shutil
     kit = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "unity")
     done = {}
-    for sub, names in (("Runtime", ("BforgeTearSwap.cs", "BforgeWind.cs")), ("Editor", ("BforgeKit.cs",))):
+    for sub, names in (("Runtime", ("BforgeTearSwap.cs", "BforgeWind.cs", "BforgeFollowCamera.cs")), ("Editor", ("BforgeKit.cs",))):
         dst = os.path.join(unity_project, "Assets", "Bforge", sub)
         os.makedirs(dst, exist_ok=True)
         for n in names:

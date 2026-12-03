@@ -13,6 +13,7 @@
 //  - cloth      : Unity Cloth on coat / scarf with pinned (height-based) vertices + leg capsule colliders
 //  - tear       : BforgeTearSwap (intact <-> torn mesh at manifest time)
 //  - wind       : BforgeWind (speed / direction / gusts) driving Cloth
+//  - demo scene : Assets/Bforge/Scenes/<name>_Demo.unity (ground, light, follow camera) - open it and press Play
 using System;
 using System.IO;
 using System.Linq;
@@ -20,8 +21,10 @@ using System.Text;
 using Bforge;
 using UnityEditor;
 using UnityEditor.Animations;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace Bforge.EditorTools
@@ -163,9 +166,70 @@ namespace Bforge.EditorTools
                 var prefabPath = $"{Root}/Prefabs/{name}.prefab";
                 var saved = PrefabUtility.SaveAsPrefabAsset(inst, prefabPath);
                 Debug.Log($"[Bforge] prefab saved: {prefabPath}");
+                BuildDemoScene(saved, name);
                 return saved;
             }
             finally { Object.DestroyImmediate(inst); }
+        }
+
+        static string DemoScenePath(string name) => $"{Root}/Scenes/{name}_Demo.unity";
+
+        // Play-ready scene: prefab instance + long walkway (root motion walks forward forever) + sun + follow camera.
+        // Created additively so the user's open scene is untouched; an existing demo scene is kept (user edits
+        // survive rebuilds, the prefab instance picks up prefab changes).
+        static void BuildDemoScene(GameObject prefab, string name)
+        {
+            var path = DemoScenePath(name);
+            if (!File.Exists(path))
+            {
+                Directory.CreateDirectory($"{Root}/Scenes");
+                AssetDatabase.Refresh();
+                // Additive is impossible while an untitled scene is loaded (always the case in batch mode):
+                // then replace it (Single) - after offering to save it when it holds unsaved edits.
+                bool Untitled() => Enumerable.Range(0, SceneManager.sceneCount)
+                    .Any(k => string.IsNullOrEmpty(SceneManager.GetSceneAt(k).path));
+                if (Untitled() && !Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+                { Debug.LogWarning("[Bforge] demo scene skipped (save cancelled)"); return; }
+                bool single = Untitled();
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, single ? NewSceneMode.Single : NewSceneMode.Additive);
+                try
+                {
+                    var ch = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+                    ch.transform.position = Vector3.zero;
+
+                    var ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+                    ground.name = "Walkway";
+                    ground.transform.position = new Vector3(0f, 0f, 190f);
+                    ground.transform.localScale = new Vector3(4f, 1f, 40f);      // 40 m x 400 m (~5 min of walking)
+                    SceneManager.MoveGameObjectToScene(ground, scene);
+
+                    var sun = new GameObject("Sun", typeof(Light));
+                    var l = sun.GetComponent<Light>();
+                    l.type = LightType.Directional; l.intensity = 1.2f; l.shadows = LightShadows.Soft;
+                    sun.transform.rotation = Quaternion.Euler(45f, 150f, 0f);
+                    SceneManager.MoveGameObjectToScene(sun, scene);
+
+                    var camGo = new GameObject("Main Camera", typeof(Camera), typeof(AudioListener), typeof(BforgeFollowCamera));
+                    camGo.tag = "MainCamera";
+                    var cam = camGo.GetComponent<Camera>();
+                    cam.fieldOfView = 40f; cam.nearClipPlane = 0.05f;
+                    var follow = camGo.GetComponent<BforgeFollowCamera>();
+                    follow.target = ch.transform;
+                    camGo.transform.position = ch.transform.TransformPoint(follow.offset);
+                    camGo.transform.LookAt(ch.transform.position + Vector3.up * follow.lookHeight);
+                    SceneManager.MoveGameObjectToScene(camGo, scene);
+
+                    EditorSceneManager.SaveScene(scene, path);
+                    Debug.Log($"[Bforge] demo scene saved: {path}");
+                }
+                finally { if (!single) EditorSceneManager.CloseScene(scene, true); }
+            }
+            var list = EditorBuildSettings.scenes.ToList();
+            if (!list.Any(x => x.path == path))
+            {
+                list.Add(new EditorBuildSettingsScene(path, true));
+                EditorBuildSettings.scenes = list.ToArray();
+            }
         }
 
         static void ConfigureClip(string fbx)
@@ -418,6 +482,9 @@ namespace Bforge.EditorTools
                     var w = inst.GetComponent<BforgeWind>();
                     Check(w != null, "Wind driver", w == null ? "missing" : $"{w.speed} m/s toward {w.direction}");
                 }
+                var demo = DemoScenePath(Path.GetFileNameWithoutExtension(fbx).Replace("_Humanoid", ""));
+                bool inBuild = EditorBuildSettings.scenes.Any(x => x.path == demo && x.enabled);
+                Check(File.Exists(demo) && inBuild, "Demo scene (open + Play)", File.Exists(demo) ? $"{demo}, in build settings={inBuild}" : "missing", false);
             }
             finally { Object.DestroyImmediate(inst); }
 

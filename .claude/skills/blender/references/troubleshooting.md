@@ -62,4 +62,6 @@
 | Unity 천(코트)이 바닥으로 흘러내림, 고정점 0 | `Cloth.vertices` 는 SkinnedMeshRenderer.rootBone 공간 | BforgeKit 이 rootBone 기준으로 높이 판정 (수정됨) |
 | 검증기 "Armature root rot 270" FAIL | Hips 부모가 자체 방향을 가진 `root` 본 | 모델 루트 바로 아래 아마추어 노드를 검사 (수정됨) |
 | Unity 에서 Humanoid 아님 / Chest 미매핑 | 임포트 후처리기 미설치 (install_kit 이 키트만 복사) | `install_kit` 이 `BforgeImportPostprocessor.cs` 도 설치 (수정됨) |
+| 배치에서 "Cannot create a new scene additively with an untitled scene unsaved" | 배치 모드는 항상 Untitled 씬으로 시작 | 데모 씬 생성 시 Untitled 면 Single 모드(에디터에선 저장 여부 먼저 확인) (수정됨) |
+| Unity 에서 캐릭터가 화면 밖으로 걸어 나감 | 루트 모션 걷기는 계속 전진 | 데모 씬의 `BforgeFollowCamera` (정면 3.4 m 추적) |
 | Unity 찢어짐 교체가 2프레임 늦음 | 교체 시각을 `frame / fps` 로 계산 (클립 0초 = 시작 프레임) | `(frame - F0) / fps` |
