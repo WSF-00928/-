@@ -1,5 +1,6 @@
-// bforge runtime: demo driver for multi-clip characters (bosses) - cycles idle -> move -> attack -> roar -> hit
-// through the Animator parameters BforgeKit creates (Speed float, Attack/Roar/Hit triggers, Dead bool).
+// bforge runtime: demo driver for multi-clip characters (bosses) - cycles idle -> move -> attack -> roar -> hit -> fly
+// through the Animator parameters BforgeKit creates (Speed float, Attack/Roar/Hit/Fly triggers, Dead bool).
+// Steps whose trigger the controller lacks (e.g. Fly on a wingless creature) are skipped.
 // Put it on the character in a test scene; remove it when your own AI drives the Animator.
 using UnityEngine;
 
@@ -14,7 +15,7 @@ namespace Bforge
         float t;
         int step;
 
-        static readonly string[] Steps = { "idle", "move", "Attack", "Roar", "Hit" };
+        static readonly string[] Steps = { "idle", "move", "Attack", "Roar", "Hit", "Fly" };
 
         void Start() { anim = GetComponent<Animator>(); }
 
@@ -30,6 +31,7 @@ namespace Bforge
             t += Time.deltaTime;
             string s = Steps[step % Steps.Length];
             if (s == "move" && moveSeconds <= 0f) { step++; return; }   // stationary (arena): never touch Speed -> no idle->move blend drift
+            if (s != "idle" && s != "move" && !Has(s)) { step++; return; }
             float dur = s == "idle" ? idleSeconds : s == "move" ? moveSeconds : gapSeconds + 1.5f;
             if (current != s)                                // entering a step
             {

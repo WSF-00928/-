@@ -40,7 +40,15 @@ ROLE_TEMPO = {"brute": ((0.8, 1.3), (0.6, 1.2), 1.4), "tank": ((0.9, 1.5), (0.8,
 # 속도를 다리 길이에 묶어야 거대 보스가 '종종걸음'(짧은 주기)이 되지 않는다.
 ROLE_FROUDE = {"brute": 0.12, "tank": 0.10, "guardian": 0.15, "caster": 0.25, "support": 0.3, "summoner": 0.25,
                "agile": 0.9, "assassin": 1.0}
-LEG_OF_HEIGHT = {"quadruped": 0.40, "biped": 0.47, "hexapod": 0.45, "serpent": 0.3}
+LEG_OF_HEIGHT = {"quadruped": 0.40, "biped": 0.47, "arachnid": 0.85, "serpent": 0.3}
+# body 별칭 → (리그 종류, 날개, 다리 수). 높이 = 플레이어 × 체급 × HEIGHT_OF_BODY (등/머리 높이)
+BODY_ALIAS = {"quadruped": ("quadruped", False, 4), "beast": ("quadruped", False, 4),
+              "dragon": ("quadruped", True, 4), "wyvern": ("quadruped", True, 4), "griffin": ("quadruped", True, 4),
+              "arachnid": ("arachnid", False, 8), "spider": ("arachnid", False, 8), "scorpion": ("arachnid", False, 8),
+              "insect": ("arachnid", False, 6), "hexapod": ("arachnid", False, 6), "beetle": ("arachnid", False, 6),
+              "serpent": ("serpent", False, 0), "snake": ("serpent", False, 0), "naga": ("serpent", False, 0),
+              "biped": ("biped", False, 2), "humanoid": ("biped", False, 2)}
+HEIGHT_OF_BODY = {"quadruped": 0.55, "arachnid": 0.4, "serpent": 0.35, "biped": 1.0}
 G = 9.81
 
 # story 문장 → 측정 가능한 조정 (키워드는 한국어/영어). 각 항목: (키워드들, 효과, 설명)
@@ -56,13 +64,14 @@ STORY_CUES = [
     (("교활", "간사", "cunning", "sly"), {"traits": ["cunning"]}, "교활 → trait cunning"),
     (("빛나", "발광", "타오르", "숨쉬듯", "glow", "shine", "pulse"), {"emissive": True}, "빛남 → 강조색 발광 필수"),
     (("신호", "예고", "전조", "telegraph", "warning"), {"windup": 1.1}, "공격 예고 강조 → 예비동작 ×1.1"),
+    (("날개", "비행", "날아", "하늘", "wing", "fly", "flight", "soar"), {"wings": True}, "날개/비행 → 날개 리그 + fly 클립"),
 ]
 
 
 def parse_story(text: str) -> tuple[dict, list[str]]:
     """story → (효과 합성, 근거 목록). 키워드 일치만 사용 (재현 가능, 보고서에 근거 표시)."""
     low = (text or "").lower()
-    eff = {"froude": 1.0, "windup": 1.0, "traits": [], "emissive": False}
+    eff = {"froude": 1.0, "windup": 1.0, "traits": [], "emissive": False, "wings": False}
     why = []
     for keys, e, label in STORY_CUES:
         hit = next((k for k in keys if k in low), None)
@@ -73,6 +82,7 @@ def parse_story(text: str) -> tuple[dict, list[str]]:
         eff["windup"] *= e.get("windup", 1.0)
         eff["traits"] += e.get("traits", [])
         eff["emissive"] |= e.get("emissive", False)
+        eff["wings"] |= e.get("wings", False)
     return eff, why
 
 
@@ -121,9 +131,22 @@ def design(p: dict, reference: dict | None = None) -> dict:
     rules.append(f"형태 언어 = {shape} (성격 {traits} + 역할 {role} 다수결)")
 
     scale = float(p.get("scale", 2.5 if kind == "boss" else 1.0))
-    body = p.get("body", "biped")
-    height = PLAYER_H * scale * (0.55 if body == "quadruped" else 0.35 if body in ("serpent", "hexapod") else 1.0)
-    rules.append(f"체급 {scale}× 플레이어 → 높이 {height:.2f} m ({body} 보정)")
+    body_in = str(p.get("body", "biped")).lower()
+    body, wings, n_legs = BODY_ALIAS.get(body_in, ("biped", False, 2))
+    wings = (wings or story["wings"] or bool(p.get("wings"))) and body == "quadruped"   # 날개 리그는 사족 몸통에
+    height = PLAYER_H * scale * HEIGHT_OF_BODY[body]
+    rules.append(f"체급 {scale}× 플레이어 → 높이 {height:.2f} m ({body_in} → 리그 {body}"
+                 f"{', 날개' if wings else ''}{f', 다리 {n_legs}' if body == 'arachnid' else ''})")
+    # 리그 치수 힌트: 다리 길이(= Froude 길이) 가 아래 보행 목표와 같은 값이 되도록
+    rig_hint = {"kind": body, "wings": wings, "legs": n_legs}
+    lh = height * LEG_OF_HEIGHT.get(body, 0.45)
+    if body == "quadruped":
+        rig_hint.update(shoulder_h=round(lh, 3), wingspan=round(height * 2.6, 2) if wings else 0.0)
+    elif body == "arachnid":
+        rig_hint.update(body_h=round(lh, 3), leg_span=round(height * 4.0, 2))
+    elif body == "serpent":
+        rig_hint.update(radius=round(lh / 2.4, 3), length=round(height * 5, 2))   # 길이/반지름 ≈ 40
+    rules.append(f"리그 힌트 {rig_hint}")
 
     # 실루엣 목표 (정면 정사영): 사각=넓고 안정, 삼각=상체 비중↑(위협)·뾰족, 원=둥글고 균형
     sil = {"square": {"aspect": (0.85, 1.6), "top_heavy": (1.0, 1.5)},
@@ -158,6 +181,10 @@ def design(p: dict, reference: dict | None = None) -> dict:
     clips = {"idle": {"loop": True}, "move": {"loop": True, "speed_mps": speed, "froude": (round(fr * 0.6, 3), round(fr * 1.5, 3))},
              "attack": {"windup_s": tele, "recover_s": rec}, "roar": {"duration_s": (1.2, 2.5)},
              "hit": {"duration_s": (0.25, 0.6)}, "death": {"duration_s": (1.5, 3.5)}}
+    if wings:   # 날갯짓 주파수 ∝ 1/√(날개폭) (큰 날개 = 느리고 무거운 날갯짓)
+        hz = 2.2 / max(0.3, rig_hint["wingspan"]) ** 0.5
+        clips["fly"] = {"loop": True, "flap_hz": (round(hz * 0.7, 2), round(hz * 1.3, 2))}
+        rules.append(f"날개폭 {rig_hint['wingspan']} m → 날갯짓 {hz:.2f} Hz (±30%)")
     rules.append(f"역할 {role} → 공격 예비동작 {tele[0]:.2f}–{tele[1]:.2f}s")
     rules.append(f"보행 Froude {fr:.3f} × 다리 ≈ {leg:.2f} m ({body} 키의 {LEG_OF_HEIGHT.get(body, 0.45):.0%}) → "
                  f"이동 {speed} m/s (v = √(Fr·g·L), 거대할수록 느린 걸음 주기)")
@@ -180,7 +207,7 @@ def design(p: dict, reference: dict | None = None) -> dict:
     spec = {"persona": p, "shape": shape, "palette": palette, "rules": rules, "clips": clips,
             "targets": {"height_m": (round(height * 0.9, 2), round(height * 1.1, 2)), "silhouette": sil,
                         "accent_share": (0.01, 0.15), "value_contrast": 25.0},
-            "story": {"effects": story, "cues": story_why}}
+            "story": {"effects": story, "cues": story_why}, "rig": rig_hint}
     if story["emissive"]:
         spec["palette"][2]["emissive"] = True
     if p.get("habitat"):

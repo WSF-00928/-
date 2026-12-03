@@ -77,3 +77,7 @@
 | 측면 레퍼런스 비교가 종횡비 오차 1.2 (렌더가 90° 누움) | `ref.snapshot` 카메라 up 축을 Z 로 줘서 측면에서 롤이 틀어짐 (정면은 우연히 맞음) | up = 카메라 로컬 Y (모든 뷰), selftest `ref.snapshot side orientation` |
 | 클립을 다시 내보냈는데 Unity 클립 길이가 옛 값 (걷기 0.8 s → 0.3 s) | 저장된 `clipAnimations` 가 이전 프레임 범위를 유지 | BforgeKit 이 항상 `defaultClipAnimations`(FBX 테이크)에서 시작 |
 | 거대 보스가 종종걸음 (걸음 주기 0.3 s) | 이동 속도를 체급^0.5 로만 정해 다리 길이와 무관 | v = √(Fr·g·다리), 역할별 Froude + story 보정, 검사 "보행 Froude" |
+| 사족 공격 예비동작에서 머리가 들리지 않고 땅으로 숙여짐 | 앞(−Y)을 향한 본은 아마추어 +X 회전이 '아래' 인데 +를 '들기'로 씀 (짧은 목의 Magmaw 에선 눈에 덜 띔) | attack/roar/death/fly 의 척추·목·머리 X 부호 반전, selftest 가 예비동작 중 머리 높이 상승 검사 |
+| 뱀이 경로를 벗어나 꼬리 쪽이 최대 0.58 m 어긋남 | 본마다 현(chord) 기울기만 맞추면 곡선에서 몸이 짧아져 오차 누적 | 관절을 경로 위 호 길이로 행진(이분법)해 배치 → 경로 오차 0.9 cm |
+| Unity 에서 크리처 메쉬가 화면 밖 (원점에서 8 m 옆) | 프리뷰용으로 옮긴 아마추어 위치가 FBX 에 그대로 들어감 | 내보내기 직전 `arm.location = (0,0,0)`, 끝나면 복구 |
+| 에디터에서 `BforgeKit.Build` 재실행 시 "Animator states 0" | 열린 데모 씬이 쓰는 컨트롤러를 같은 경로에 다시 만들면 상태가 비어 저장됨 | 에디터를 닫고 배치(`BatchBuildAndValidate`)로 재빌드 |

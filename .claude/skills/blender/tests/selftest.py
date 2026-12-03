@@ -260,6 +260,36 @@ def _creature():
 _cr = {}
 t("creature.quadruped+clips", lambda: _cr.update(zip(("arm", "body"), _creature())))
 
+def _bodies():   # 새 체형: 날개 용(fly)·거미(8다리 교대)·뱀(측면 파동) — 리그 힌트 → 클립 → 페르소나 검사
+    for i, (body, role) in enumerate((("dragon", "brute"), ("spider", "agile"), ("serpent", "guardian"))):
+        spec = persona.design({**P, "body": body, "role": role, "story": ""})
+        h = spec["rig"]
+        loc = (30 + 8 * i, 40, 0)
+        if body == "dragon":
+            assert h["wings"] and "fly" in spec["clips"], h
+            arm = creature.quadruped(f"ST{body}", shoulder_h=h["shoulder_h"], body_len=1.8 * h["shoulder_h"], loc=loc,
+                                     wingspan=h["wingspan"])
+        elif body == "spider":
+            assert h["legs"] == 8, h
+            arm = creature.arachnid(f"ST{body}", body_h=h["body_h"], leg_span=h["leg_span"], loc=loc)
+        else:
+            arm = creature.serpent(f"ST{body}", length=h["length"], radius=h["radius"], segments=12, loc=loc)
+        creature.blockout(arm)
+        clips = creature.all_clips(arm, spec["clips"])
+        assert clips["move"]["foot_slide_m"] <= 0.03, (body, clips["move"])       # 거미=발 미끄럼, 뱀=경로 오차
+        if body == "dragon":
+            assert "fly" in clips and 0.3 < clips["fly"]["flap_hz"] < 3, clips.get("fly")
+        rep = persona.check(spec, clips=clips)
+        assert rep["all_pass"], (body, persona.table(rep))
+    # 사족 공격 예비동작은 머리를 '들어야' 함 (앞 향한 본은 −X 가 위 — 부호 회귀 방지)
+    arm = _cr["arm"]
+    arm.animation_data.action = bpy.data.actions[arm["bforge_clips"]["attack"]["action"]]
+    bpy.context.scene.frame_set(1); z0 = (arm.matrix_world @ arm.pose.bones["head"].head).z
+    f = round(arm["bforge_clips"]["attack"]["windup_s"] * bpy.context.scene.render.fps)
+    bpy.context.scene.frame_set(f); z1 = (arm.matrix_world @ arm.pose.bones["head"].head).z
+    assert z1 > z0 + 0.05, (z0, z1)
+t("creature.dragon/spider/serpent", _bodies)
+
 def _side_snapshot():   # 측면 스냅샷은 위가 위 (카메라 롤): 길쭉한 몸은 가로로 길게 나와야 함
     o = geo.cube("STLong", size=(0.4, 2.0, 0.6), loc=(0, -40, 0.3))
     a = ref.analyze(ref.snapshot([o], os.path.join(TMP, "side.png"), view="side", res=128, samples=4))

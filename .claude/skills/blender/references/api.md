@@ -480,15 +480,26 @@ persona.check(spec, objs=None, snapshot=None, clips=None, terrain=None) -> {rows
 persona.table(rep) -> str          # 마크다운 표
 ```
 
-## `creature` — 사족 보행 리그 + 접지(발 미끄럼 0) 보행 + 보스 액션 클립.
+## `creature` — 사족·날개 용·거미/곤충·뱀 리그 + 접지(발 미끄럼 0) 이동 + 보스 액션 클립.
 
 ```python
 creature.quadruped(name, shoulder_h=1.4, body_len=1.8, width=0.7, neck_len=0.7, head_len=0.55, tail_len=1.4,
-                   tail_segments=4, loc=(0,0,0)) -> arm
+                   tail_segments=4, loc=(0,0,0), wingspan=0.0) -> arm
     # 본: root(+Z) pelvis spine chest neck1 neck2 head jaw tail1..n, 다리 4개(thigh/shin/foot, upperarm/forearm/hand).
+    # wingspan>0: wing1·2·3.L/.R (휴지 = 편 상태). 지상 클립은 날개를 접고, all_clips 가 'fly'(제자리 호버링, 날갯짓 2.2/√폭 Hz) 추가.
+creature.arachnid(name, body_h=0.7, body_len=1.2, leg_span=3.0, legs=8|6, loc) -> arm
+    # 본: root pelvis(두흉부) head jaw tail1·2(복부), 다리 L1..Ln/R1..Rn = femur/tibia/tarsus.<다리> (무릎 위).
+    # 보행 = 교대 군 (같은 쪽 이웃·좌우 같은 번호 반대 위상), 듀티 0.6.
+creature.serpent(name, length=6, radius=0.25, segments=16, loc) -> arm
+    # 본: root pelvis(몸 앞) tail1..n-1, neck1 head jaw. 이동 = 측면 파동: 월드 고정 경로 x=A·sin(2πy/λ) 위를 관절마다
+    # 호 길이 행진 → path_error_m (= foot_slide_m) ~1 cm. λ = 0.45·길이, A = 0.05·길이. Froude 길이 = 2.4·radius.
+creature.legs_of(arm) / creature.kind_of(arm)          # 체형별 다리 표 (arm['bforge_creature']['legs'])
+creature.blockout(arm, palette=None, name=None) -> mesh   # 리그에서 튜브 몸통·다리·꼬리·날개막·발광 눈 → 거리 웨이트 스킨
 creature.gait(arm, speed, gait_kind="walk"|"trot")   # 루프 1주기, 지지기 발 = 스트라이드×(u−duty/2) → 미끄럼 0 (측정 foot_slide_m)
 creature.idle / attack(windup_s, strike_s, recover_s) / roar / hit / death   # 액션은 제자리 (root 고정)
-creature.all_clips(arm, spec_clips) -> {clip: {action, frames, seconds, loop, speed_mps?, windup_s?, hit_frame?}}
+creature.fly(arm, seconds=None, flap_hz=None)          # 날개 있는 사족만
+creature.all_clips(arm, spec_clips) -> {clip: {action, frames, seconds, loop, speed_mps?, windup_s?, hit_frame?, flap_hz?}}
+# 포즈 부호 규약: 아마추어 축 회전. 앞(−Y)을 향한 본(척추→목→머리)은 +X = 아래, −X = 위 / 뒤(+Y)를 향한 꼬리는 +X = 위.
 creature.clip_info(arm)
 ```
 

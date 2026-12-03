@@ -63,9 +63,26 @@ Play: 아레나 씬에서 idle → attack → roar → hit 순환, 위치 고정
 함께 고친 결함: 측면 스냅샷 카메라 롤 90° 오류(`ref.snapshot`), 재내보내기 시 Unity 클립 길이가 옛 범위로 남던 문제(`ConfigureClips`).
 selftest 138 checks PASS · Unity 보스/지형/StreetWalker 모두 USABLE · 아레나 Play 22 s: idle→attack→roar→hit 순환, 위치 고정 (88 샘플).
 
+## 한계 개선 (3차) — 체형 리그 확장
+
+| 체형 | 리그·이동 | 측정 (예제 `blender/bestiary_demo.py`) | Unity |
+|---|---|---|---|
+| 날개 달린 용 (`dragon`) | 사족 + 날개 3마디 ×2, 지상 클립은 날개 접기, `fly` 호버링 루프 (날갯짓 2.2/√폭 Hz) | Cinderwing: 보행 1.08 m/s, Fr 0.120, 발 미끄럼 0.14 cm, fly 0.87 Hz, 페르소나 9/9 | USABLE, 상태 7 (Fly 트리거), Play 순환 idle→attack→roar→hit→fly 위치 고정 |
+| 거미/곤충 (`spider`/`insect`) | 다리 8/6 (femur/tibia/tarsus, 무릎 위), 교대 군 보행 듀티 0.6 | Silkfang(agile): 4.16 m/s, Fr 1.44, 미끄럼 0 cm, 페르소나 8/8 | USABLE, 실제 재생 4.23 m/s, Play idle→attack→roar→hit 위치 고정 |
+| 뱀 (`serpent`) | 다리 없음, 월드 고정 사인 경로를 관절마다 호 길이로 따르는 측면 파동 | Mireserpent: 0.70 m/s, λ 3.5 m, 경로 오차 0.94 cm, 페르소나 8/8 | USABLE, 실제 재생 0.70 m/s, Play idle→attack→roar→hit 위치 고정 |
+
+- `persona.design`: body 별칭(dragon·spider·insect·serpent…)과 story '날개/비행' → `spec["rig"]` 리그 치수 힌트 (다리 길이 = Froude 길이로 일관).
+- `creature.blockout(arm, palette)`: 리그에서 바로 스킨된 대역 메쉬 (튜브 몸통·다리·날개막·발광 눈).
+- 함께 고친 결함: 사족 attack/roar/death 의 척추·목·머리 X 회전 부호 반대 (예비동작에서 머리가 숙여짐) → 반전 후 Magmaw 재생성 (USABLE 유지, 0.864 m/s).
+- selftest 139 checks PASS (체형 3종 + 예비동작 머리 상승 회귀 검사).
+- 이미지: `docs/previews/bestiary_blender.png`, `cinderwing_unity_fly.png`, `cinderwing_unity_attack.png`, `silkfang_unity_roar.png`, `mireserpent_unity_attack.png`
+- Magmaw 재생성 후 맞춤 수치 동일 (정면 ΔE 10.13 / IoU 0.937, 측면 9.01 / 0.861), 아레나 Play 캡처 갱신 (예비동작에서 머리 들기, 위치 고정)
+
 ## 남은 한계
 - story 해석은 키워드 표 기반 (표에 없는 표현은 무시 — 규칙 목록에 근거가 안 남으면 반영 안 된 것).
 - 레퍼런스 비교는 실루엣·팔레트 수준 (질감·세부 무늬는 비교하지 않음).
+- 비행은 제자리 호버링 클립 — 공중 이동 경로·고도는 게임 로직 몫. 날개 리그는 사족 몸통에만 (날개 달린 이족·뱀은 미지원).
+- `blockout` 은 대역 메쉬 — 사진에 맞춘 최종 형태는 Magmaw 처럼 파라미터 모델 + ref.compare 로 만든다.
 
 ## 이미지
 - Blender 최종: `docs/previews/magmaw_blender.png` · 정면 맞춤: `magmaw_front_fit.png` · 겹침(diff): `magmaw_front_diff.png`, 측면 `magmaw_side_diff.png`
