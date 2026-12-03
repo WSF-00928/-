@@ -73,7 +73,7 @@ RESULT = {...}   # 선택: run.json 에 기록되는 검증용 값
 | 바람(풍속·풍향·돌풍) | `wind` | `setup(speed, from_deg)` → `sway` · `flag` · `apply_particles` · `apply_ocean` |
 | 불·연소 화학·확산 | `fire` | `flame(fuel, additive, diameter)` · `spread(surface, ignition, fuel, moisture)` |
 | 임의 노드 수식 | `nodes` | `NodeExpr(tree)` — `+ - * / **`, `.x .length() .dot()`, `smoothstep`, `noise`, `blackbody` |
-| Unity | `unity` | `prepare(obj, lods, collider)` · `humanoid_names(arm)` · `export(path)` |
+| Unity | `unity` · `unity_kit` | `prepare(obj, lods, collider)` · `humanoid_names(arm)` · `export(path, rig_mode="baked")` · `bake_variant(obj, frame)` · `unity_kit.write_manifest` / `install_kit` — §5-1 |
 
 규칙
 - **bforge 에 없는 기능은 순수 bpy 로 직접 작성** (라이브러리는 출발점일 뿐, 제한이 아님). 셰이더는 `mat.Shader`, GN 은 `geo.GN` 빌더로 임의 노드 트리 구성.
@@ -120,6 +120,32 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 - `.blend` + 최종 렌더(`--final` 또는 `--video`) + 필요 시 `render.export("out/x.glb")` (glb/fbx/obj/usd/abc/stl).
 - 스펙 체크리스트의 각 항목이 어떤 코드/리포트 값으로 충족됐는지 요약.
 
+### 5-1. Unity 실사용 (캐릭터·애니·천·찢어짐·바람)
+
+"Unity 에서 쓸 수 있게" 요청이면 FBX 만 넘기지 말고 **Unity 에서 실제로 검증**까지 한다.
+1. 빌드 스크립트 끝에서:
+   ```python
+   torn = unity.bake_variant(tights, TEAR_FRAME + 30, armature=arm)   # 교체용 상태 메쉬 (REST 포즈로 구움)
+   unity.humanoid_names(arm)                                          # Mecanim 본 이름
+   fbx = unity.export(os.path.join(OUT, "Name.fbx"), [arm], rig_mode="baked")   # → Name_Humanoid.fbx
+   torn.hide_render = torn.hide_viewport = True
+   from bforge import unity_kit
+   unity_kit.write_manifest(fbx, arm, extra={"tear": {"mesh": "TightsL", "torn_mesh": "TightsL_Torn",
+       "time_s": (TEAR_FRAME - F0) / FPS}, "expected": {"speed_mps": SPEED, "clip_s": (F1 - F0) / FPS, "forward": "+Z"}})
+   ```
+   - 머리·눈·머리카락은 본 부모(`parent_type="BONE"`) + `matrix_parent_inverse` 로 붙여도 됨 (export 가 보존).
+   - GN·Shrinkwrap 등 모디파이어는 export 가 축 변환 **전에** REST 포즈로 굽는다 — 직접 적용하지 말 것.
+   - 시간은 클립 기준: 클립 0초 = `F0` 프레임 → `time_s = (frame - F0) / fps`.
+2. `unity_kit.install_kit("<Unity 프로젝트>", fbx)` — 런타임(TearSwap·Wind)·에디터(BforgeKit)·**임포트 후처리기**·FBX·매니페스트 복사.
+3. Unity 를 닫고 배치 검증 (종료 코드 0 = USABLE, 1 = FAIL 있음):
+   ```
+   Unity.exe -batchmode -projectPath <프로젝트> -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildAndValidate
+             -bforgeFbx Assets/Bforge/Characters/Name_Humanoid.fbx -logFile <log> -quit
+   ```
+   보고서 `Assets/Bforge/Reports/<Name>_usability.md` — Humanoid·본 수·클립·루트모션 속도/방향(+Z)·루트 회전 0·
+   재질·삼각형 예산·천 고정점·찢어짐 교체·바람을 PASS/FAIL 로 표시. FAIL 이 있으면 원인을 고쳐 재실행.
+4. 가능하면 에디터(unity-mcp)에서 프리팹을 놓고 Play → Game 뷰 캡처로 걷기·천 흔들림·교체·바람 방향 육안 확인.
+
 ## 레퍼런스 (필요한 것만 열람)
 
 | 파일 | 내용 |
@@ -137,4 +163,4 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 예제: `stocking_leg`, `stocking_tear`(연신·찢어짐), `gait_walk_run`(생체역학 보행), `water_ripples`(파동 시뮬),
 `flame_chemistry`(불꽃 반응), `wildfire_spread`(화재 확산), `wind_storm`(바람), `fx_campfire`, `fx_showcase`,
 `physics_playground`, `character_walk` — 모두 `examples/`.
-전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (127 checks).
+전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (130 checks, Unity FBX 왕복 위치 검사 포함).

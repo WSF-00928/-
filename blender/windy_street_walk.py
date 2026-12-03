@@ -266,30 +266,11 @@ render.setup("CYCLES", samples=96, res=(1600, 900), motion_blur=True)
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "out", "street_unity")
 
 
-def bake_torn_copy(src, frame):
-    """찢어진 상태를 정적 메쉬로 굽기 (Unity 에서 찢어지는 순간 메쉬 교체용).
-    rest 포즈로 평가: 포즈 상태로 구우면 FitShrinkwrap 대상인 몸이 그 프레임 자세로 남아 그 모양이 저장되고,
-    Unity 스키닝이 한 번 더 적용되어 판처럼 펼쳐졌음. 찢어짐 GN 은 rest_pos·시간만 써서 구멍 모양은 같음."""
-    arm.data.pose_position = "REST"
-    scene().frame_set(frame)
-    d = bpy.context.evaluated_depsgraph_get()
-    me = bpy.data.meshes.new_from_object(src.evaluated_get(d), depsgraph=d)
-    arm.data.pose_position = "POSE"
-    scene().frame_set(frame)
-    o = core.new_object(src.name + "_Torn", me)
-    o.parent = arm
-    mm = o.modifiers.new("Armature", "ARMATURE")
-    mm.object = arm
-    o.data.materials.clear()
-    o.data.materials.append(TIGHTS)
-    return o
-
-
 feet_check = motion.verify_feet(arm, F0, F1)          # 본 이름 변경(humanoid) 전에 검증
 stretch_check = {f: garment.stretch_stats(tights[0], f)["stretch"] for f in (F0, TEAR_FRAME - 6, F1)}
 tear_state = {f: {k: v for k, v in garment.stretch_stats(tights[0], f).items() if k in ("tear", "run", "verts")}
               for f in (TEAR_FRAME - 1, TEAR_FRAME + 6, TEAR_FRAME + 30)}
-torn = bake_torn_copy(tights[0], TEAR_FRAME + 30)
+torn = unity.bake_variant(tights[0], TEAR_FRAME + 30, armature=arm, materials=[TIGHTS])   # Unity 교체용 찢어진 메쉬
 scene().frame_set(F0)
 unity.humanoid_names(arm)
 export_objs = [arm]                                   # 자식(몸·머리·머리카락·의상·찢어진 타이츠) 포함
@@ -299,7 +280,7 @@ torn.hide_viewport = True
 # Unity 실사용 매니페스트: 재질·천·찢어짐 교체 시각·바람·검증 기대값
 from bforge import unity_kit  # noqa: E402
 manifest = unity_kit.write_manifest(fbx, arm, extra={
-    "tear": {"mesh": "TightsL", "torn_mesh": "TightsL_Torn", "time_s": round(TEAR_FRAME / FPS, 3)},
+    "tear": {"mesh": "TightsL", "torn_mesh": "TightsL_Torn", "time_s": round((TEAR_FRAME - F0) / FPS, 3)},
     "expected": {"speed_mps": SPEED, "clip_s": round((F1 - F0) / FPS, 3), "forward": "+Z", "min_bones": 15,
                  "max_tris": 60000},
     "cloth_colliders": ["LeftUpperLeg", "LeftLowerLeg", "RightUpperLeg", "RightLowerLeg", "Hips"]})

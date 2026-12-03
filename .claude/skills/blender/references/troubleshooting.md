@@ -56,3 +56,10 @@
 | 올 나감이 위로 진행 | 튜브 경로가 엉덩이→발목이라 rest +z 가 월드 아래 | rest +z = 월드 위로 자동 정렬 |
 | 찢어지는 동안 타이츠가 통째로 사라지는 프레임 | 프레임마다 정점 수가 바뀌어 Cycles 모션블러 실패 | `garment.tear(delete=True)` 시 해당 오브젝트 모션블러 자동 끔 |
 | Unity 복제본 타이츠가 엉뚱한 위치로 수축 | `_deep_copy` 가 Shrinkwrap.target 을 원본에 남김 | 모디파이어의 모든 오브젝트 참조 재연결 |
+| Unity 에서 머리·눈이 1.5 m 앞에 뜸 | `obj.parent` 대입이 `matrix_parent_inverse` 를 단위행렬로 초기화 (본 부모 메쉬) | `_deep_copy` 가 parent_type·parent_bone·역행렬 복원 (수정됨, selftest `unity.roundtrip`) |
+| Unity 에서 바람 머리카락이 ~1 m 옆으로 밀림 | GN 은 오브젝트 로컬 축으로 계산 → 축 변환 굽기 뒤 평가되면 모양이 바뀜 | export 가 축 변환 전에 비-Armature 모디파이어를 REST 포즈로 메쉬에 굽기 (수정됨) |
+| Unity 찢어진 타이츠가 판처럼 펼쳐짐 | 포즈 상태로 구워 그 프레임 자세가 메쉬에 남고 Unity 가 다시 스키닝 | `unity.bake_variant` (REST 포즈 평가) |
+| Unity 천(코트)이 바닥으로 흘러내림, 고정점 0 | `Cloth.vertices` 는 SkinnedMeshRenderer.rootBone 공간 | BforgeKit 이 rootBone 기준으로 높이 판정 (수정됨) |
+| 검증기 "Armature root rot 270" FAIL | Hips 부모가 자체 방향을 가진 `root` 본 | 모델 루트 바로 아래 아마추어 노드를 검사 (수정됨) |
+| Unity 에서 Humanoid 아님 / Chest 미매핑 | 임포트 후처리기 미설치 (install_kit 이 키트만 복사) | `install_kit` 이 `BforgeImportPostprocessor.cs` 도 설치 (수정됨) |
+| Unity 찢어짐 교체가 2프레임 늦음 | 교체 시각을 `frame / fps` 로 계산 (클립 0초 = 시작 프레임) | `(frame - F0) / fps` |

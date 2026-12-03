@@ -420,10 +420,24 @@ unity.humanoid_names(arm)
     # 본 이름 변경 (연결된 정점 그룹·제약 서브타깃은 Blender 가 자동 갱신).
 unity.prepare(obj, lods=(1.0, 0.5, 0.2), collider: str | None='convex', root_name: str | None=None)
     # obj → Root(Empty){ name_LOD0, name_LOD1, ..., name_Collider }.
-unity.export(path: str, objects=None, animation=True, apply_modifiers=True)
-    # Unity 용 FBX. objects=None 이면 씬 전체.
+unity.export(path: str, objects=None, animation=True, apply_modifiers=True, humanoid: bool | None=None, rig_mode='baked')
+    # Unity 용 FBX. objects=None 이면 씬 전체. Hips 본이 있으면 <name>_Humanoid.fbx (반환값이 실제 경로).
+    # baked: 복제본에 축 변환을 구워 루트 회전 0·정면 +Z. 모디파이어(GN 등)는 축 변환 전 REST 포즈로 굽고,
+    #        본 부모 메쉬의 parent inverse 보존, IK→FK 굽기 + 오브젝트 이동을 Hips 로 옮겨 루트 모션 보존.
+unity.bake_variant(src, frame: int, name: str | None=None, armature=None, materials=None)
+    # src 의 frame 상태(찢어짐 등)를 REST 포즈로 구운 스킨드 정적 메쉬 <src>_Torn (웨이트·Armature·부모 유지).
 unity.install_editor_script(unity_project: str)
     # <project>/Assets/Editor/BforgeImportPostprocessor.cs 설치.
+```
+
+## `unity_kit` — Unity 실사용 키트 (매니페스트 + 프리팹 빌드·검증).
+
+```python
+unity_kit.write_manifest(fbx_path: str, armature, extra: dict | None=None) -> str
+    # <stem>.bforge.json: 재질(PBR 근사)·천(고정 그룹)·숨김 메쉬·바람(Unity 축)·extra(tear/expected/cloth_colliders).
+unity_kit.install_kit(unity_project: str, fbx: str | None=None) -> dict
+    # Assets/Bforge/{Runtime,Editor} 스크립트 + Assets/Editor/BforgeImportPostprocessor.cs + FBX·매니페스트 복사.
+    # 이후 배치: -executeMethod Bforge.EditorTools.BforgeKit.BatchBuildAndValidate -bforgeFbx <Assets 경로> (SKILL.md §5-1)
 ```
 
 ## `report` — 씬 리포트: 요구사항 대조 검증용 JSON 요약 (오브젝트/재질/모디파이어/애니/물리/라이트/렌더).

@@ -154,6 +154,51 @@ t("export.selection", _sel_export)
 t("unity.humanoid", lambda: unity.humanoid_names(rig.biped("UniRig", loc=(72, 0, 0))))
 t("unity.export", lambda: unity.export(os.path.join(bpy.app.tempdir or "/tmp", "bforge_selftest.fbx"),
                                         [o for o in bpy.data.objects if o.name.startswith("uni")]))
+def _ebb(o):   # 평가된 월드 AABB
+    dg = bpy.context.evaluated_depsgraph_get(); e = o.evaluated_get(dg); m = e.to_mesh()
+    vs = [o.matrix_world @ v.co for v in m.vertices]; e.to_mesh_clear()
+    return [Vector([min(v[i] for v in vs) for i in range(3)]), Vector([max(v[i] for v in vs) for i in range(3)])]
+
+def _unity_roundtrip():  # 본 부착 메쉬(머리) 위치 · 로컬 축 모디파이어 결과가 FBX 왕복 후 그대로인지
+    arm = rig.biped("UniBP", loc=(74, 0, 0)); unity.humanoid_names(arm)
+    bpy.context.view_layer.update()
+    hb = lambda a: a.matrix_world @ a.pose.bones["Head"].head
+    head = geo.sphere("UniBP_Head", loc=hb(arm), radius=0.1)   # 본 이름과 같은 메쉬 이름 충돌도 함께 확인
+    hbone = arm.data.bones["Head"]   # 본 부모 + 부모 역행렬 (월드 위치 유지) — 복제 시 역행렬이 초기화되던 버그
+    head.parent, head.parent_type, head.parent_bone = arm, "BONE", "Head"
+    head.matrix_parent_inverse = (arm.matrix_world @ hbone.matrix_local @
+                                  Matrix.Translation((0, hbone.length, 0))).inverted()
+    sway = geo.cube("UniBP_Sway", loc=hb(arm), size=0.1); sway.parent = arm
+    sway.matrix_parent_inverse = arm.matrix_world.inverted()
+    d = sway.modifiers.new("Off", "DISPLACE"); d.direction, d.strength, d.mid_level = "Z", 0.5, 0.0
+    src = {o.name: [c - hb(arm) for c in _ebb(o)] for o in (head, sway)}
+    path = unity.export(os.path.join(bpy.app.tempdir or "/tmp", "bf_rt.fbx"), [arm], rig_mode="baked")
+    before = set(bpy.data.objects.keys())
+    bpy.ops.import_scene.fbx(filepath=path)
+    new = [o for o in bpy.data.objects if o.name not in before]
+    ia = next(o for o in new if o.type == "ARMATURE")
+    bpy.context.view_layer.update()
+    for n, (mn, mx) in src.items():
+        o = next(o for o in new if o.name.startswith(n))
+        imn, imx = [c - hb(ia) for c in _ebb(o)]
+        err = max((imn - mn).length, (imx - mx).length)
+        assert err < 0.01, (n, round(err, 3))
+    bpy.data.batch_remove(new)
+t("unity.roundtrip", _unity_roundtrip)
+
+def _variant():  # bake_variant: REST 포즈로 구워 웨이트·Armature·부모 유지
+    a = get("UniBP"); a.pose.bones["LeftUpperLeg"].rotation_mode = "XYZ"
+    a.pose.bones["LeftUpperLeg"].rotation_euler.x = 1.0
+    leg = geo.cylinder("UniBP_Leg", loc=(74, 0, 0.6), radius=0.06, depth=0.6); leg.parent = a
+    leg.matrix_parent_inverse = a.matrix_world.inverted()
+    vg = leg.vertex_groups.new(name="LeftUpperLeg"); vg.add(range(len(leg.data.vertices)), 1.0, "REPLACE")
+    leg.modifiers.new("Armature", "ARMATURE").object = a
+    leg.modifiers.new("Hole", "DECIMATE").ratio = 0.5
+    v = unity.bake_variant(leg, 5)
+    assert v.name == "UniBP_Leg_Torn" and v.parent == a and v.vertex_groups and v.modifiers[0].object == a
+    assert a.data.pose_position == "POSE"
+    bpy.data.batch_remove([leg, v])
+t("unity.bake_variant", _variant)
 t("bake.all", lambda: phys.bake(1, 12))
 t("report.final", lambda: report.collect())
 

@@ -3,6 +3,7 @@
 - prepare(): LOD 체인(_LOD0.._LODn, Unity 가 LODGroup 자동 생성) + 콜라이더 메쉬(_Collider) 를 루트 Empty 아래 구성
 - humanoid_names(): bforge biped 본 이름 → Unity Mecanim 자동 매핑 이름 (Hips/Spine/LeftUpperLeg ...)
 - export(): Unity 좌표계(Y-up, -Z forward) FBX — 회전 0·스케일 1 로 임포트되도록 변환 굽기
+- bake_variant(): 특정 프레임 상태(찢어짐 등)를 스킨드 정적 메쉬로 굽기 (Unity 메쉬 교체용)
 - install_editor_script(): Assets/Editor 에 임포터 후처리 스크립트 설치
   (_Collider → MeshCollider(convex 옵션) + 렌더러 제거, Hips 있으면 Humanoid 리그)
 """
@@ -374,6 +375,38 @@ def export(path: str, objects=None, animation=True, apply_modifiers=True, humano
         for o, n in renamed.items():
             o.name = n
     return path
+
+
+def bake_variant(src, frame: int, name: str | None = None, armature=None, materials=None):
+    """src 의 특정 프레임 상태(찢어짐·디졸브 등 모디파이어/GN 결과)를 스킨드 정적 메쉬로 굽기 — Unity 에서
+    그 시각에 메쉬를 교체하는 용도 (BforgeTearSwap). 아마추어 REST 포즈로 평가해야 함: 포즈 상태로 구우면
+    Shrinkwrap 대상 몸의 그 프레임 자세가 메쉬에 남고 Unity 스키닝이 한 번 더 적용돼 판처럼 펼쳐짐.
+    정점 그룹(스킨 웨이트)은 유지, Armature 모디파이어·부모 재설정. 반환: 새 오브젝트(<src>_Torn)."""
+    arm = armature or next((m.object for m in src.modifiers if m.type == "ARMATURE" and m.object), None)
+    sc = bpy.context.scene
+    keep = sc.frame_current
+    prev = arm.data.pose_position if arm else None
+    if arm:
+        arm.data.pose_position = "REST"
+    sc.frame_set(frame)
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(src.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+    if arm:
+        arm.data.pose_position = prev
+    sc.frame_set(keep)
+    o = bpy.data.objects.new(name or src.name + "_Torn", me)
+    for c in src.users_collection:
+        c.objects.link(o)
+    o.parent, o.parent_type, o.parent_bone = src.parent, src.parent_type, src.parent_bone
+    o.matrix_parent_inverse = src.matrix_parent_inverse.copy()
+    o.matrix_basis = src.matrix_basis.copy()
+    if arm:
+        o.modifiers.new("Armature", "ARMATURE").object = arm
+    if materials is not None:
+        me.materials.clear()
+        for m in materials:
+            me.materials.append(m)
+    return o
 
 
 def install_editor_script(unity_project: str) -> str:

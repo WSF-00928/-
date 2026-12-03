@@ -134,6 +134,7 @@ def install_kit(unity_project: str, fbx: str | None = None) -> dict:
 
     Assets/Bforge/Runtime/BforgeTearSwap.cs, BforgeWind.cs   (런타임)
     Assets/Bforge/Editor/BforgeKit.cs                         (프리팹 빌드·검증, 배치 모드)
+    Assets/Editor/BforgeImportPostprocessor.cs                (Humanoid 판정·본 이름 매핑·축 변환 — 필수)
     """
     import shutil
     kit = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "unity")
@@ -144,6 +145,8 @@ def install_kit(unity_project: str, fbx: str | None = None) -> dict:
         for n in names:
             shutil.copyfile(os.path.join(kit, sub, n), os.path.join(dst, n))
             done[n] = os.path.join(dst, n)
+    from . import unity
+    done["BforgeImportPostprocessor.cs"] = unity.install_editor_script(unity_project)
     if fbx:
         dst = os.path.join(unity_project, "Assets", "Bforge", "Characters")
         os.makedirs(dst, exist_ok=True)
