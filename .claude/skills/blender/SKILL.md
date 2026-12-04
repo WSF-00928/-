@@ -189,6 +189,9 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
    + `creature.all_clips(arm, spec["clips"])` (idle/move/attack/roar/hit/death, 날개 있으면 +fly 호버링 루프; 발 미끄럼 0 설계·측정,
    거미는 교대 군 보행, 뱀은 월드 고정 사인 경로를 따르는 측면 파동 — 경로 오차를 foot_slide_m 로 기록). 이동 속도는 v = √(Fr·g·다리) — 역할별 Froude 로 다리 길이에 묶어
    거대 보스가 종종걸음이 되지 않게 함 (검사 "보행 Froude"). `persona.check(spec, [arm], snapshot=, clips=)` 가 전부 PASS 여야 함.
+   **지면 관통 없음:** 모든 클립은 프레임마다 가장 낮은 본 관절을 재서, 바닥(z=0) 아래면 몸통을 그만큼 들어 올린다(다리는 IK 로 땅에 남음).
+   비행은 날개 끝·꼬리가 닿지 않는 높이를 계산해 호버 높이 자체를 올린다(출렁임 없음). 클립 정보의 `lowest_bone_z`·`ground_lift_m` 로 확인,
+   Unity 검증의 "Bones stay above ground (all clips)" 가 같은 것을 실제 Animator 로 재검사.
    **몸 메쉬 이름 ≠ 아마추어 이름** (같으면 아마추어가 `.001` 이 되어 FBX 노드명이 바뀜).
 5. `unity.bake_textures([body], OUT_U)` (albedo·normal·metal/smooth·emission PNG) → `unity.export(..., rig_mode="baked")`
    → 클립이 2개 이상인 비휴머노이드는 **`<Name>_Generic.fbx`** (클립당 FBX 테이크) → `unity_kit.write_manifest(fbx, arm)` (v2: rig·clips).
@@ -226,4 +229,4 @@ python SKILL_DIR/scripts/forge.py screenshot out/viewport.png
 `flame_chemistry`(불꽃 반응), `wildfire_spread`(화재 확산), `wind_storm`(바람), `fx_campfire`, `fx_showcase`,
 `physics_playground`, `character_walk` — 모두 `examples/`. 사진+페르소나 보스·아레나: 프로젝트 `blender/magmaw_boss.py`.
 CLI 보조: `forge.py ref analyze <사진>` / `forge.py ref compare <사진> <렌더>` (팔레트·실루엣 수치 + diff 이미지).
-전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (142 checks, Unity FBX 왕복·Generic 멀티클립·텍스처 베이크·지형 포함).
+전 API 회귀 테스트: `forge.py run tests/selftest.py --no-preview` (143 checks, Unity FBX 왕복·Generic 멀티클립·텍스처 베이크·지형·전 클립 지면 관통 검사 포함).

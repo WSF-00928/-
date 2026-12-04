@@ -345,6 +345,27 @@ def _bodies():   # 새 체형: 날개 용(fly)·거미(8다리 교대)·뱀(측�
     assert z1 > z0 + 0.05, (z0, z1)
 t("creature.dragon/spider/serpent", _bodies)
 
+def _ground():   # 모든 체형·모든 클립에서 본 관절이 바닥 아래로 내려가지 않음 (Unity Play 실측 회귀: 뱀 비행 꼬리 −2.9 m 등)
+    n = 0
+    for a in [o for o in bpy.data.objects if o.type == "ARMATURE" and o.get("bforge_clips")]:
+        for name, c in creature.clip_info(a).items():
+            assert c["lowest_bone_z"] >= -creature.GROUND_TOL - 1e-3, (a.name, name, c["lowest_bone_z"])
+            a.animation_data.action = bpy.data.actions[c["action"]]                       # 굽힌 키를 재생해도 지면 위
+            for f in range(c["frames"][0], c["frames"][1] + 1, 4):
+                bpy.context.scene.frame_set(f)
+                low = creature._lowest_bone_z(a)
+                assert low >= -creature.GROUND_TOL - 0.01, (a.name, name, f, low, min(a.pose.bones, key=lambda b: min(b.head.z, b.tail.z)).name, c)
+            n += 1
+    assert n >= 40, n
+    wyrm = bpy.data.objects["STwyrm"]                                                     # 날개 뱀 비행 꼬리는 S 자 → 끝이 거의 수평
+    c = creature.clip_info(wyrm)["fly"]
+    wyrm.animation_data.action = bpy.data.actions[c["action"]]
+    bpy.context.scene.frame_set(1)
+    last = wyrm.pose.bones[f"tail{wyrm['bforge_creature']['segments'] - 1}"]
+    v = (last.tail - last.head).normalized()
+    assert abs(v.z) < 0.5, v
+t("creature.ground clearance (all clips)", _ground)
+
 def _side_snapshot():   # 측면 스냅샷은 위가 위 (카메라 롤): 길쭉한 몸은 가로로 길게 나와야 함
     o = geo.cube("STLong", size=(0.4, 2.0, 0.6), loc=(0, -40, 0.3))
     a = ref.analyze(ref.snapshot([o], os.path.join(TMP, "side.png"), view="side", res=128, samples=4))

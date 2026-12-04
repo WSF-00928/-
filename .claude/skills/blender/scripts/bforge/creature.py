@@ -285,6 +285,14 @@ def _new_action(arm, clip: str):
     return act
 
 
+GROUND_TOL = 0.02                                          # 본 관절이 바닥 아래로 허용되는 최대 깊이 (m)
+
+
+def _lowest_bone_z(arm) -> float:
+    """현재 포즈에서 모든 본 head/tail 중 가장 낮은 높이 (아마추어 공간, 바닥 = 0)."""
+    return min(min(pb.head.z, pb.tail.z) for pb in arm.pose.bones)
+
+
 def bake_clip(arm, clip: str, frames: int, fn, loop=False, meta: dict | None = None):
     """frames 개 프레임을 fn(t)->{'root':Vector,'pelvis':Vector,'rot':{bone:[(axis,deg)...]},'feet':{leg:Vector}} 로 굽기.
     다리는 항상 IK 로 발목 = 휴지 발목 + root + feet[leg]."""
@@ -294,12 +302,14 @@ def bake_clip(arm, clip: str, frames: int, fn, loop=False, meta: dict | None = N
     rest = _rest_ankles(arm)
     table = legs_of(arm)
     bones_keyed = set()
+    lift_max, low_min = 0.0, float("inf")
     for f in range(1, frames + 1):
         t = (f - 1) / fps
         p = fn(t)
         root = Vector(p.get("root", (0, 0, 0)))
+        pelvis = Vector(p.get("pelvis", (0, 0, 0)))
         _key_bone(arm, "root", f, _to_local(arm, "root", root))
-        _key_bone(arm, "pelvis", f, _to_local(arm, "pelvis", Vector(p.get("pelvis", (0, 0, 0)))),
+        _key_bone(arm, "pelvis", f, _to_local(arm, "pelvis", pelvis),
                   _rot_local(arm, "pelvis", *p.get("rot", {}).get("pelvis", [])))
         rots_all = dict(p.get("rot", {}))
         rots_all.update(_wing_rots(arm, **p.get("wings", {})))
@@ -307,13 +317,37 @@ def bake_clip(arm, clip: str, frames: int, fn, loop=False, meta: dict | None = N
             if bone != "pelvis" and bone in arm.pose.bones:
                 _key_bone(arm, bone, f, None, _rot_local(arm, bone, *rots))
                 bones_keyed.add(bone)
-        bpy.context.view_layer.update()
-        for leg in table:
-            _solve_leg(arm, leg, rest[leg] + root + Vector(p.get("feet", {}).get(leg, (0, 0, 0))), table)
-            for bn in table[leg][:3]:
-                _key_bone(arm, bn, f, None, arm.pose.bones[bn].rotation_quaternion.copy())
-    info = {"action": act.name, "frames": [1, frames], "loop": loop, "seconds": round((frames - 1) / fps, 3),
-            **(meta or {})}
+
+        def solve_legs():
+            bpy.context.view_layer.update()
+            for leg in table:
+                _solve_leg(arm, leg, rest[leg] + root + Vector(p.get("feet", {}).get(leg, (0, 0, 0))), table)
+                for bn in table[leg][:3]:
+                    _key_bone(arm, bn, f, None, arm.pose.bones[bn].rotation_quaternion.copy())
+            bpy.context.view_layer.update()
+
+        solve_legs()
+        # 지면 안전장치: 날개·꼬리·어깨가 바닥(z=0) 아래로 내려가면 몸통(pelvis)을 그만큼 들어 올린다.
+        # 다리는 IK 로 다시 풀어 발은 땅에 남는다. (Unity Play 실측: 뱀 비행 꼬리 −2.9 m, 사망 날개 −0.5 m)
+        for _ in range(3):
+            low = _lowest_bone_z(arm)
+            if low >= -GROUND_TOL:
+                break
+            lift = -low
+            pelvis = pelvis + Vector((0, 0, lift))
+            lift_max = max(lift_max, pelvis.z - Vector(p.get("pelvis", (0, 0, 0))).z)
+            _key_bone(arm, "pelvis", f, _to_local(arm, "pelvis", pelvis))
+            solve_legs()
+        low_min = min(low_min, _lowest_bone_z(arm))
+    # 이 클립이 움직이지 않는 본도 휴지 자세로 키 → 클립 하나만으로 포즈가 완전히 정해짐
+    # (없으면 직전 클립의 자세가 남음: 다른 클립 뒤에 비행을 재생하면 가슴 회전이 남아 날개 끝이 땅을 뚫음)
+    animated = bones_keyed | {"root", "pelvis"} | {bn for leg in table.values() for bn in leg[:3]}
+    for pb in arm.pose.bones:
+        if pb.name not in animated:
+            pb.location, pb.rotation_quaternion = Vector(), (1, 0, 0, 0)
+            _key_bone(arm, pb.name, 1, Vector(), pb.rotation_quaternion.copy())
+    info ={"action": act.name, "frames": [1, frames], "loop": loop, "seconds": round((frames - 1) / fps, 3),
+            "lowest_bone_z": round(low_min, 4), "ground_lift_m": round(lift_max, 4), **(meta or {})}
     clips = clip_info(arm)
     clips[clip] = info
     arm["bforge_clips"] = clips
@@ -503,20 +537,28 @@ def fly(arm, seconds=None, flap_hz=None):
     hz = cycles / T
     lift = {"serpent": 2.0, "arachnid": 1.0}.get(kind, 0.55) * Hs
     segs = c.get("segments", 0)
+    extra = [0.0]                                            # 날개 끝·꼬리가 땅에 닿지 않게 더하는 일정한 호버 높이
 
     def fn(t):
         ph = 2 * math.pi * hz * t
         flap = (35 if kind == "arachnid" else 48) * math.cos(ph)      # +위 / −아래
         bob = 0.05 * Hs * math.sin(ph)
-        hang = lift + bob
+        hang = lift + extra[0] + bob
         if kind == "biped":                                  # 앞으로 기울고 다리는 뒤로 늘어짐
             rot = {"pelvis": [("X", 12)], "chest": [("X", 10)], "neck1": [("X", -12)], "head": [("X", -10)],
                    "upperarm.L": [("Y", -15)], "upperarm.R": [("Y", 15)], "tail1": [("X", 6 * math.sin(ph))]}
             feet = {lg: (0, 0.25 * Hs, hang - 0.1 * Hs) for lg in legs_of(arm)}
-        elif kind == "serpent":                              # 몸은 아래로 늘어지며 옆으로 물결
+        elif kind == "serpent":                              # 몸은 S 자로 위아래 물결 + 옆 물결, 꼬리 끝은 다시 수평
             rot = {"neck1": [("X", -15)], "head": [("X", 10)], "pelvis": [("X", -10)]}
+            # 누적 피치 a(i) = −A·sin(2π i/segs) (+ 골반 −10° 상쇄) → 꼬리가 한 번 내려갔다 올라와 끝에서 0°.
+            # (예전: 마디마다 −6° 누적 → 꼬리가 수직으로 매달려 지면 −2.9 m 관통, Unity Play 실측)
+            A = 22.0
+            prev = 0.0
             for i in range(1, segs):
-                rot[f"tail{i}"] = [("X", -6), ("Z", 10 * math.sin(ph * 0.5 - 0.5 * i))]
+                u = i / max(1, segs - 1)
+                cum = -A * math.sin(2 * math.pi * u) * (1 + 0.15 * math.sin(ph - 2 * u)) + 10 * u   # +10u: 골반 −10° 를 끝에서 되돌림
+                rot[f"tail{i}"] = [("X", cum - prev), ("Z", 10 * math.sin(ph * 0.5 - 0.5 * i))]
+                prev = cum
             feet = {}
         elif kind == "arachnid":                             # 다리를 몸 쪽으로 모아 늘어뜨림 (땅 짚지 않음)
             rot = {"tail1": [("X", 5 * math.sin(ph))], "tail2": [("X", 8 * math.sin(ph - 0.7))]}
@@ -527,7 +569,15 @@ def fly(arm, seconds=None, flap_hz=None):
                    "tail2": [("X", 8 * math.sin(ph - 0.7))]}
             feet = {lg: (0, 0.12 * Hs if lg.startswith("hind") else -0.05 * Hs, hang - 0.12 * Hs) for lg in legs_of(arm)}
         return {"pelvis": (0, 0, hang), "wings": {"fold": 0.0, "flap": flap}, "rot": rot, "feet": feet}
-    bake_clip(arm, "fly", n + 1, fn, loop=True, meta={"flap_hz": round(hz, 3), "hover_m": round(lift, 3)})
+    # 1차로 구워 지면 안전장치가 프레임마다 들어 올린 최대량을 재고, 그만큼 호버 높이 자체를 올려 다시 굽는다
+    # (프레임별 보정만 쓰면 날개를 내려칠 때마다 몸이 크게 출렁임 — 용 실측 0.9 m)
+    for _ in range(3):
+        bake_clip(arm, "fly", n + 1, fn, loop=True, meta={"flap_hz": round(hz, 3), "hover_m": round(lift + extra[0], 3)})
+        need = clip_info(arm)["fly"]["ground_lift_m"]
+        if need <= 0.01:
+            break
+        bpy.data.actions.remove(bpy.data.actions[clip_info(arm)["fly"]["action"]])
+        extra[0] += need + 0.05
 
 
 def idle(arm, seconds=3.0, breath_hz=0.33):
@@ -577,9 +627,11 @@ def attack(arm, windup_s=1.0, strike_s=0.2, recover_s=0.8, lunge=None):
     def fn(t):
         k, s = phase(t)
         if kind == "serpent":                                # S 자로 머리를 들어 감음 → 앞으로 튕겨 물기
-            return {"pelvis": (0, -lunge * 2 * s, 0.6 * Hs * k),
-                    "rot": {"pelvis": [("X", -10 * k)], "tail1": [("X", 10 * k)], "neck1": [("X", -45 * k + 20 * s), ("Z", 20 * k)],
-                            "head": [("X", 40 * k - 15 * s), ("Z", -20 * k)], "jaw": [("X", 15 * k + 50 * s)]}}
+            # 타격은 앞으로 뻗기: 목·머리를 수평 근처로 (예전 +20°/−15° 는 머리를 내려찍어 턱이 지면 −0.5 m 관통)
+            # 턱은 위턱 기준 아래로 벌어지므로 머리를 살짝 들어 턱 끝이 땅 위에 남게 한다.
+            return {"pelvis": (0, -lunge * 2 * s, 0.6 * Hs * k + 0.25 * Hs * s),
+                    "rot": {"pelvis": [("X", -10 * k)], "tail1": [("X", 10 * k)], "neck1": [("X", -45 * k - 6 * s), ("Z", 20 * k)],
+                            "head": [("X", 40 * k + 4 * s), ("Z", -20 * k)], "jaw": [("X", 15 * k + 35 * s)]}}
         if kind == "biped":                                 # 두 팔 머리 위로 → 내려찍기 (팔은 −X = 앞·위)
             return {"pelvis": (0, 0.05 * Hs * k - lunge * s, -0.08 * Hs * s), "wings": {"fold": 1 - 0.7 * k, "raise_": 25 * k},
                     "rot": {"chest": [("X", -12 * k + 30 * s)], "spine": [("X", -6 * k + 10 * s)],
@@ -671,13 +723,16 @@ def death(arm, seconds=2.4):
 
     kind = kind_of(arm)
 
+    winged = bool((arm.get("bforge_creature") or {}).get("wings"))
+
     def fn(t):
         k = _smooth(min(1.0, t / (seconds * 0.75)))
-        if kind == "serpent":                                # 배를 뒤집고 축 늘어짐
-            return {"rot": {"pelvis": [("Y", 160 * k)], "neck1": [("X", 10 * k)], "jaw": [("X", 30 * k)],
+        if kind == "serpent":                                # 배를 뒤집고 축 늘어짐 (날개 달린 뱀은 옆으로 — 접은 날개가 땅을 뚫지 않게)
+            roll = 90 if winged else 160
+            return {"rot": {"pelvis": [("Y", roll * k)], "neck1": [("X", 10 * k)], "jaw": [("X", 30 * k)],
                             "tail1": [("Z", 8 * k)], "tail2": [("Z", -6 * k)]}}
         if kind == "biped":                                 # 무릎 꿇고 앞으로 쓰러짐 (발은 IK 로 땅에)
-            return {"pelvis": (0, 0.1 * Hs * k, -0.5 * Hs * k), "wings": {"fold": 1 - 0.6 * k, "raise_": -25 * k},
+            return {"pelvis": (0, 0.1 * Hs * k, -0.5 * Hs * k), "wings": {"fold": 1 - 0.5 * k, "raise_": 0.0},
                     "rot": {"pelvis": [("X", 20 * k)], "spine": [("X", 15 * k)], "chest": [("X", 30 * k), ("Y", 10 * k)],
                             "neck1": [("X", 20 * k)], "head": [("X", 15 * k)], "jaw": [("X", 20 * k)],
                             "upperarm.L": [("X", -25 * k)], "upperarm.R": [("X", -15 * k), ("Y", 20 * k)]}}
@@ -688,7 +743,7 @@ def death(arm, seconds=2.4):
                 feet[lg] = (-tip.x * 0.55 * k, -tip.y * 0.3 * k, 0.5 * Hs * k)
             return {"pelvis": (0, 0, -0.55 * Hs * k), "feet": feet, "rot": {"pelvis": [("Y", 8 * k)], "tail1": [("X", -10 * k)],
                                                                               "jaw": [("X", 25 * k)]}}
-        return {"pelvis": (0.1 * Hs * k, 0, -0.42 * Hs * k), "wings": {"fold": 1 - 0.6 * k, "raise_": -25 * k},
+        return {"pelvis": (0.1 * Hs * k, 0, -0.42 * Hs * k), "wings": {"fold": 1 - 0.5 * k, "raise_": 0.0},
                 "rot": {"pelvis": [("Y", 35 * k)], "spine": [("Y", 10 * k)], "chest": [("Y", 15 * k), ("X", 10 * k)],
                         "neck1": [("X", 25 * k)], "head": [("X", 15 * k), ("Y", 10 * k)], "jaw": [("X", 20 * k)],
                         "tail1": [("X", -10 * k)], "tail2": [("Z", 20 * k)]},

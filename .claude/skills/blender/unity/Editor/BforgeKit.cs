@@ -177,7 +177,11 @@ namespace Bforge.EditorTools
                 }
 
                 var prefabPath = $"{Root}/Prefabs/{name}.prefab";
-                var saved = PrefabUtility.SaveAsPrefabAsset(inst, prefabPath);
+                PrefabUtility.SaveAsPrefabAsset(inst, prefabPath);
+                // the controller was deleted + recreated above: if the prefab is placed in an open scene, the in-memory
+                // prefab keeps the dead controller reference (runtimeAnimatorController == null) until reimported.
+                AssetDatabase.ImportAsset(prefabPath, ImportAssetOptions.ForceUpdate);
+                var saved = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
                 Debug.Log($"[Bforge] prefab saved: {prefabPath}");
                 BuildDemoScene(saved, name, m);
                 return saved;
@@ -294,11 +298,14 @@ namespace Bforge.EditorTools
             return clip.length > 0f ? new Vector3(D("MotionT.x"), D("MotionT.y"), D("MotionT.z")) / clip.length : Vector3.zero;
         }
 
-        // evaluate the clip through a real Animator (manual PlayableGraph) and measure how far the transform travels
-        static (Vector3 disp, float dyMax, float xzMax) RuntimeRootMotion(GameObject inst, AnimationClip clip, float seconds)
+        // evaluate the clip through a real Animator (manual PlayableGraph) and measure how far the transform travels.
+        // lowY = lowest skinned bone joint relative to the character root (ground) over the clip.
+        static (Vector3 disp, float dyMax, float xzMax, float lowY, string lowBone) RuntimeRootMotion(GameObject inst, AnimationClip clip, float seconds)
         {
             var an = inst.GetComponent<Animator>();
-            if (an == null) return (Vector3.zero, 0f, 0f);
+            if (an == null) return (Vector3.zero, 0f, 0f, 0f, "");
+            var bones = inst.GetComponentsInChildren<SkinnedMeshRenderer>(true).SelectMany(r => r.bones).Where(b => b != null).Distinct().ToArray();
+            float lowY = float.MaxValue; string lowBone = "";
             var t = inst.transform;
             var p0 = t.position; var r0 = t.rotation;
             bool arm = an.applyRootMotion;
@@ -314,12 +321,18 @@ namespace Bforge.EditorTools
                 g.Evaluate(dt);
                 dyMax = Mathf.Max(dyMax, Mathf.Abs(t.position.y - p0.y));
                 xzMax = Mathf.Max(xzMax, new Vector2(t.position.x - p0.x, t.position.z - p0.z).magnitude);
+                foreach (var b in bones)
+                {
+                    float y = b.position.y - t.position.y;
+                    if (y < lowY) { lowY = y; lowBone = b.name; }
+                }
             }
+            if (bones.Length == 0) lowY = 0f;
             var disp = t.position - p0;
             g.Destroy();
             t.SetPositionAndRotation(p0, r0);
             an.applyRootMotion = arm;
-            return (disp, dyMax, xzMax);
+            return (disp, dyMax, xzMax, lowY, lowBone);
         }
 
         static AnimationClip[] LoadClips(string fbx) =>
@@ -962,15 +975,23 @@ namespace Bforge.EditorTools
                         Check(Mathf.Abs(spd - want) <= want * 0.15f, "Root-motion speed", $"{spd:F3} m/s (expected {want:F2}, clip '{clip.name}')");
                         Check(v.z > 0f && Mathf.Abs(v.x) < Mathf.Abs(v.z) * 0.2f, "Moves forward (+Z)", $"averageSpeed=({v.x:F3},{v.y:F3},{v.z:F3})");
                         // curves can look right while the Animator applies them in a rotated motion-node frame -> play it for real
-                        var (d, dyMax, _) = RuntimeRootMotion(inst, clip, Mathf.Max(clip.length, 1f));
+                        var (d, dyMax, _, _, _) = RuntimeRootMotion(inst, clip, Mathf.Max(clip.length, 1f));
                         float rs = new Vector2(d.x, d.z).magnitude / Mathf.Max(clip.length, 1f);
                         Check(Mathf.Abs(rs - want) <= want * 0.15f && d.z > 0f && dyMax < 0.05f, "Runtime root motion (Animator)",
                               $"{rs:F3} m/s, displacement ({d.x:F2},{d.y:F2},{d.z:F2}), max |dy| {dyMax:F3} m");
                     }
                 }
+                if (generic)
+                {
+                    // every clip keeps every bone joint above the ground (Play-mode regression: serpent fly tail -2.9 m, death wings -0.5 m)
+                    var lows = LoadClips(fbx).Select(c => (c.name, r: RuntimeRootMotion(inst, c, c.length))).ToArray();
+                    var worst = lows.OrderBy(x => x.r.lowY).FirstOrDefault();
+                    Check(lows.Length == 0 || worst.r.lowY >= -0.05f, "Bones stay above ground (all clips)",
+                          lows.Length == 0 ? "no clips" : $"lowest {worst.r.lowY:F2} m ({worst.r.lowBone} in '{worst.name}')");
+                }
                 foreach (var c in LoadClips(fbx).Where(c => c != clip))
                 {
-                    var (d, dyMax, xzMax) = RuntimeRootMotion(inst, c, c.length);
+                    var (d, dyMax, xzMax, _, _) = RuntimeRootMotion(inst, c, c.length);
                     // action clips must be in place: Animator transition blends cut a root 'return' short -> drift per use
                     if (dyMax >= 0.05f || xzMax > 0.05f)
                         Check(false, $"Clip '{c.name}' stays in place", $"max travel {xzMax:F2} m, max |dy| {dyMax:F3} m, end ({d.x:F2},{d.y:F2},{d.z:F2})");
