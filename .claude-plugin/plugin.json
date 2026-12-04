@@ -1,8 +1,10 @@
 {
   "name": "bforge",
-  "version": "1.0.0",
-  "description": "Self-built Blender skill: Claude drives Blender (headless bpy or live GUI bridge) to turn prompts into models, materials (skin, sheer stockings, latex...), animation, rigging, VFX, lighting, physics and renders, verified by preview renders and scene reports.",
+  "version": "1.2.0",
+  "description": "Self-built Blender skill: Claude drives Blender (headless bpy or live GUI bridge) to turn prompts into models, materials, animation, rigging, VFX, lighting, physics and renders, verified by preview renders and scene reports. Persona/reference-photo creatures (dragon, spider, serpent, winged bodies) with ground-safe clips and Unity export + validation kit.",
+  "author": { "name": "wsf-00928" },
   "license": "MIT",
-  "keywords": ["blender", "bpy", "3d", "animation", "vfx", "materials", "physics", "rigging"],
+  "keywords": ["blender", "bpy", "3d", "animation", "vfx", "materials", "physics", "rigging", "unity", "creature"],
+  "icon": "./.claude-plugin/icon.png",
   "skills": "./.claude/skills/"
 }

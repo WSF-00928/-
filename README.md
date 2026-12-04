@@ -25,7 +25,7 @@ Claude 가 **bpy 코드를 작성 → Blender 를 직접 실행/조종 → 프�
 
 ## 설치
 1. **이 저장소에서 바로 사용**: 프로젝트 스킬(`.claude/skills/blender`)이라 Claude Code 가 자동 인식.
-2. **다른 프로젝트에서 사용 (플러그인)**: `/plugin marketplace add wsf-00928/-` → `/plugin install bforge`
+2. **다른 프로젝트에서 사용 (플러그인)**: `/plugin install bforge --marketplace WSF-00928/-` (또는 로컬: `claude plugin marketplace add <bforge 경로>` → `claude plugin install bforge@bforge-marketplace`). 설치하면 `/plugin` → bforge 상세의 Skills 칸에 `blender` 가 표시된다.
 3. **수동**: `.claude/skills/blender` 폴더를 `~/.claude/skills/blender` 로 복사.
 
 검증 버전: Blender 4.2 LTS · 4.5 LTS · 5.3 (셀프테스트 127/127, 예제 11/11)

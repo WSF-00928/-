@@ -5,7 +5,8 @@
     {
       "name": "bforge",
       "source": "./",
-      "description": "Self-built Blender control skill (bpy + live bridge)."
+      "description": "Self-built Blender skill (bpy + live bridge): models, materials, animation, rigging, VFX, physics, persona creatures and Unity export.",
+      "version": "1.2.0"
     }
   ]
 }
